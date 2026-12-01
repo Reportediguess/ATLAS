@@ -1,0 +1,76 @@
+/** @type {import('tailwindcss').Config} */
+export default {
+  content: ['./index.html', './src/**/*.{js,jsx}'],
+  theme: {
+    extend: {
+      colors: {
+        atlas: {
+          bg: '#04080F',
+          surface: '#071120',
+          panel: '#0A1626',
+          raised: '#0E1C30',
+          border: '#1A2B45',
+          line: '#243956',
+          muted: '#8298B7',
+          faint: '#526987',
+          blue: '#2F81F7',
+          cyan: '#2DD4E8',
+          red: '#F04452',
+          amber: '#F5A524',
+          green: '#2FBF71',
+          violet: '#8B7CF6',
+        },
+      },
+      fontFamily: {
+        sans: ['Inter Variable', 'Inter', 'system-ui', 'sans-serif'],
+        mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
+      },
+      fontSize: {
+        '2xs': ['10px', '14px'],
+        xs: ['11px', '16px'],
+        sm: ['12px', '18px'],
+        base: ['13px', '20px'],
+        md: ['14px', '21px'],
+        lg: ['16px', '24px'],
+        xl: ['19px', '26px'],
+        '2xl': ['23px', '30px'],
+        '3xl': ['28px', '34px'],
+        '4xl': ['34px', '40px'],
+        '5xl': ['46px', '52px'],
+      },
+      boxShadow: {
+        panel: '0 1px 0 0 rgba(255,255,255,0.035) inset, 0 18px 50px -24px rgba(0,0,0,0.8)',
+        glow: '0 0 0 1px rgba(47,129,247,0.28), 0 0 30px -6px rgba(47,129,247,0.45)',
+        'glow-red': '0 0 0 1px rgba(240,68,82,0.4), 0 0 38px -6px rgba(240,68,82,0.5)',
+      },
+      keyframes: {
+        'fade-in': { from: { opacity: 0 }, to: { opacity: 1 } },
+        'fade-up': { from: { opacity: 0, transform: 'translateY(8px)' }, to: { opacity: 1, transform: 'translateY(0)' } },
+        'slide-in': { from: { opacity: 0, transform: 'translateX(14px)' }, to: { opacity: 1, transform: 'translateX(0)' } },
+        shimmer: { '100%': { transform: 'translateX(100%)' } },
+        'pulse-ring': {
+          '0%': { transform: 'scale(0.9)', opacity: 0.7 },
+          '70%': { transform: 'scale(1.8)', opacity: 0 },
+          '100%': { transform: 'scale(1.8)', opacity: 0 },
+        },
+        'sos-pulse': {
+          '0%, 100%': { boxShadow: '0 0 0 0 rgba(240,68,82,0.5)' },
+          '50%': { boxShadow: '0 0 0 12px rgba(240,68,82,0)' },
+        },
+        'spin-slow': { to: { transform: 'rotate(360deg)' } },
+        blink: { '0%, 100%': { opacity: 1 }, '50%': { opacity: 0.25 } },
+      },
+      animation: {
+        'fade-in': 'fade-in 0.25s ease-out both',
+        'fade-up': 'fade-up 0.35s cubic-bezier(0.16,1,0.3,1) both',
+        'slide-in': 'slide-in 0.3s cubic-bezier(0.16,1,0.3,1) both',
+        shimmer: 'shimmer 1.8s infinite',
+        'pulse-ring': 'pulse-ring 2.4s cubic-bezier(0.24,0,0.38,1) infinite',
+        'sos-pulse': 'sos-pulse 2s ease-in-out infinite',
+        'spin-slow': 'spin-slow 12s linear infinite',
+        blink: 'blink 2s ease-in-out infinite',
+      },
+    },
+  },
+  plugins: [],
+}
