@@ -17,6 +17,7 @@ venv/
 
 # Logs and temporary files
 *.log
+.atlas/
 npm-debug.log*
 yarn-error.log*
 .pnpm-debug.log*

@@ -30,10 +30,20 @@ import { cn } from '../lib/utils'
 const KIND_BY_FACTOR = {
   'synthetic-observation': 'synthetic-observation',
   synthetic: 'synthetic-observation',
-  forecast: 'synthetic-forecast',
+  forecast: 'forecast',
   estimate: 'estimate',
   static: 'static',
   unavailable: 'unavailable',
+}
+
+function kindForFactor(kind, dataMode) {
+  if (kind === 'synthetic' || kind === 'observation') {
+    return dataMode === 'live' ? 'live-current' : 'synthetic-observation'
+  }
+  if (kind === 'forecast') {
+    return dataMode === 'live' ? 'forecast' : 'synthetic-forecast'
+  }
+  return KIND_BY_FACTOR[kind] || 'demo'
 }
 
 export default function Risk() {
@@ -255,7 +265,7 @@ export default function Risk() {
                     <td className="num px-2 py-2 text-right text-atlas-muted">{f.available ? `${f.contribution}%` : '—'}</td>
                     <td className="px-3 py-2">
                       <div className="flex flex-wrap items-center gap-1">
-                        <DataTag kind={KIND_BY_FACTOR[f.kind] || 'demo'} />
+                        <DataTag kind={kindForFactor(f.kind, dataMode)} />
                         <span className="text-[8px] text-atlas-faint">{f.source}</span>
                       </div>
                     </td>

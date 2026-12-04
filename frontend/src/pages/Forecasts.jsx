@@ -60,20 +60,38 @@ export default function Forecasts() {
   const hourly = weather?.hourly || []
   const daily = weather?.daily || []
   const climatology = weather?.climatology || []
+  const meta = weather?.meta || {}
+  const isLive = meta.dataMode === 'live' && !meta.isSynthetic
+  const forecastTag = isLive ? 'forecast' : 'synthetic-forecast'
+  const fmtTemp = (value) => (value == null ? '—' : Math.round(value))
+  const fmtRain = (value) => (value == null ? '—' : Number(value).toFixed(1))
+  const sumRain = (rows) => {
+    const values = (rows || [])
+      .map((row) => row.rainfallMm)
+      .filter((value) => value != null && Number.isFinite(Number(value)))
+    return values.length ? values.reduce((total, value) => total + Number(value), 0) : null
+  }
+  const maxOf = (values) => {
+    const nums = (values || []).filter((value) => value != null && Number.isFinite(Number(value))).map(Number)
+    return nums.length ? Math.max(...nums) : null
+  }
 
   const stats = useMemo(() => {
     if (!weather) return null
     const first24 = hourly.slice(0, 24)
-    const next72 = hourly.slice(0, 48).reduce((a, h) => a + (h.rainfallMm || 0), 0) + (daily[2]?.rainfallMm || 0)
+    const rain48 = sumRain(hourly.slice(0, 48))
+    const rain72 = rain48 == null ? null : rain48 + (daily[2]?.rainfallMm || 0)
+    const wettest = daily.filter((d) => d.rainfallMm != null).slice().sort((a, b) => b.rainfallMm - a.rainfallMm)[0]
+    const hottest = daily.filter((d) => d.maxC != null).slice().sort((a, b) => b.maxC - a.maxC)[0]
     return {
       maxToday: daily[0]?.maxC,
       minToday: daily[0]?.minC,
-      rain24: first24.reduce((a, h) => a + (h.rainfallMm || 0), 0),
-      rain72: next72,
-      maxWind: Math.max(...hourly.slice(0, 48).map((h) => h.windKph || 0), 0),
-      maxGust: Math.max(...hourly.slice(0, 48).map((h) => h.windKph || 0), 0) * 1.4,
-      wettest: daily.slice().sort((a, b) => b.rainfallMm - a.rainfallMm)[0],
-      hottest: daily.slice().sort((a, b) => b.maxC - a.maxC)[0],
+      rain24: sumRain(first24),
+      rain72,
+      maxWind: maxOf(hourly.slice(0, 48).map((h) => h.windKph)),
+      maxGust: maxOf(hourly.slice(0, 48).map((h) => h.gustKph)),
+      wettest,
+      hottest,
     }
   }, [weather, hourly, daily])
 
@@ -137,11 +155,11 @@ export default function Forecasts() {
       <PageHeader
         eyebrow="Forecast workspace"
         title="Forecasts"
-        description={`Hourly and daily guidance for ${location?.name}, ${location?.state}. All values are synthetic demonstration data unless the workspace reports a live provider.`}
+        description={`Hourly and daily guidance for ${location?.name}, ${location?.state}. ${isLive ? 'Values are Open-Meteo model output; current conditions are model-based, not station observations.' : 'All values are synthetic demonstration data.'}`}
         tags={
           <>
             <DataTag kind={dataMode} />
-            <Badge tone={connection === 'offline' ? 'red' : 'amber'} dot>{connection === 'offline' ? 'Backend offline' : 'Synthetic forecast'}</Badge>
+            <Badge tone={connection === 'offline' ? 'red' : isLive ? 'green' : 'amber'} dot>{connection === 'offline' ? 'Backend offline' : isLive ? 'Live provider' : 'Synthetic forecast'}</Badge>
           </>
         }
         actions={
@@ -152,10 +170,10 @@ export default function Forecasts() {
       />
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <KpiTile label="Today's range" value={`${Math.round(stats.minToday)}–${Math.round(stats.maxToday)}`} unit="°C" icon={Thermometer} tone="amber" sub={`${daily[0]?.condition || '—'} in ${location?.name}`} tag={<DataTag kind="synthetic-forecast" />} />
-        <KpiTile label="Rain next 24h" value={stats.rain24.toFixed(1)} unit="mm" icon={Droplets} tone="blue" sub={`72h total ${stats.rain72.toFixed(1)} mm`} tag={<DataTag kind="synthetic-forecast" />} />
-        <KpiTile label="Strongest wind" value={Math.round(stats.maxWind)} unit="km/h" icon={Wind} tone="cyan" sub={`Gusts may reach ~${Math.round(stats.maxGust)} km/h`} tag={<DataTag kind="estimate" />} />
-        <KpiTile label="Wettest day" value={stats.wettest ? fmtShortDay(stats.wettest.date).split(',')[0] : '—'} icon={CloudRain} tone="violet" sub={stats.wettest ? `${stats.wettest.rainfallMm.toFixed(1)} mm synthetic` : '—'} tag={<DataTag kind="synthetic-forecast" />} />
+        <KpiTile label="Today's range" value={stats.minToday == null || stats.maxToday == null ? '—' : `${Math.round(stats.minToday)}–${Math.round(stats.maxToday)}`} unit="°C" icon={Thermometer} tone="amber" sub={`${daily[0]?.condition || '—'} in ${location?.name}`} tag={<DataTag kind={forecastTag} />} />
+        <KpiTile label="Rain next 24h" value={fmtRain(stats.rain24)} unit="mm" icon={Droplets} tone="blue" sub={`72h total ${fmtRain(stats.rain72)} mm`} tag={<DataTag kind={forecastTag} />} />
+        <KpiTile label="Strongest wind" value={stats.maxWind == null ? '—' : Math.round(stats.maxWind)} unit="km/h" icon={Wind} tone="cyan" sub={`Gusts may reach ${stats.maxGust == null ? '—' : Math.round(stats.maxGust)} km/h`} tag={<DataTag kind={isLive ? 'forecast' : 'estimate'} />} />
+        <KpiTile label="Wettest day" value={stats.wettest ? fmtShortDay(stats.wettest.date).split(',')[0] : '—'} icon={CloudRain} tone="violet" sub={stats.wettest ? `${fmtRain(stats.wettest.rainfallMm)} mm ${isLive ? 'forecast' : 'synthetic'}` : '—'} tag={<DataTag kind={forecastTag} />} />
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
@@ -172,7 +190,7 @@ export default function Forecasts() {
               title="Hourly conditions"
               eyebrow="Next 48 hours · IST"
               icon={CloudSun}
-              tag={<DataTag kind="synthetic-forecast" />}
+              tag={<DataTag kind={forecastTag} />}
               actions={
                 <select value={mode} onChange={(e) => setMode(e.target.value)} className="rounded-md border border-white/10 bg-[#060f1c] px-2 py-1 text-[10px] text-slate-200 focus:border-atlas-cyan/40 focus:outline-none" aria-label="Chart variable">
                   {MODES.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
@@ -189,7 +207,7 @@ export default function Forecasts() {
           </Panel>
 
           <Panel>
-            <PanelHeader title="Hour by hour" eyebrow="First 16 hours" icon={CalendarDays} tag={<DataTag kind="synthetic-forecast" />} dense actions={<button onClick={() => setShowAll((v) => !v)} className="text-[9px] text-atlas-cyan hover:underline">{showAll ? 'Show less' : 'Show all 48'}</button>} />
+            <PanelHeader title="Hour by hour" eyebrow="First 16 hours" icon={CalendarDays} tag={<DataTag kind={forecastTag} />} dense actions={<button onClick={() => setShowAll((v) => !v)} className="text-[9px] text-atlas-cyan hover:underline">{showAll ? 'Show less' : 'Show all 48'}</button>} />
             <div className="max-h-[302px] overflow-y-auto">
               <table className="w-full text-left">
                 <thead className="sticky top-0 bg-[#081322]">
@@ -205,18 +223,18 @@ export default function Forecasts() {
                     <tr key={h.time} className={`border-t border-white/[0.04] text-[10px] ${i === 0 ? 'bg-atlas-cyan/[0.03]' : ''}`}>
                       <td className="px-3 py-1.5">
                         <span className="mono text-slate-200">{fmtHour(h.time)}</span>
-                        {i < 2 && <span className="ml-1 text-[7.5px] uppercase text-atlas-amber">obs</span>}
+                        {!isLive && i < 2 && <span className="ml-1 text-[7.5px] uppercase text-atlas-amber">obs</span>}
                       </td>
-                      <td className="num px-2 py-1.5 text-right text-slate-300">{h.tempC}°</td>
-                      <td className="num px-2 py-1.5 text-right text-atlas-blue">{h.rainfallMm.toFixed(1)}</td>
-                      <td className="num px-3 py-1.5 text-right text-atlas-muted">{Math.round(h.windKph)}</td>
+                      <td className="num px-2 py-1.5 text-right text-slate-300">{fmtTemp(h.tempC)}°</td>
+                      <td className="num px-2 py-1.5 text-right text-atlas-blue">{fmtRain(h.rainfallMm)}</td>
+                      <td className="num px-3 py-1.5 text-right text-atlas-muted">{h.windKph == null ? '—' : Math.round(h.windKph)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
             <div className="border-t border-white/[0.06] px-3 py-1.5 text-[8px] text-atlas-faint">
-              Rain in mm/h · wind in km/h · first two rows are synthetic observations
+              Rain in mm/h · wind in km/h · {isLive ? 'Open-Meteo model forecast steps' : 'first two rows are synthetic observations'}
             </div>
           </Panel>
         </div>
@@ -225,7 +243,7 @@ export default function Forecasts() {
       {tab === 'daily' && (
         <div className="mt-3 grid gap-3 xl:grid-cols-[minmax(0,1fr)_360px]">
           <Panel>
-            <PanelHeader title="Seven-day outlook" eyebrow="Daily range and rainfall" icon={CalendarDays} tag={<DataTag kind="synthetic-forecast" />} />
+            <PanelHeader title="Seven-day outlook" eyebrow="Daily range and rainfall" icon={CalendarDays} tag={<DataTag kind={forecastTag} />} />
             <div className="p-3">
               <ForecastWeekChart daily={daily} height={260} />
             </div>
@@ -238,13 +256,13 @@ export default function Forecasts() {
                       <p className="text-[8.5px] text-atlas-faint">{d.condition}</p>
                     </div>
                     <div className="text-right">
-                      <p className="num text-[12px] text-slate-100">{Math.round(d.maxC)}° <span className="text-[10px] text-atlas-faint">/ {Math.round(d.minC)}°</span></p>
-                      <p className="mono text-[8.5px] text-atlas-blue">{d.rainfallMm.toFixed(1)} mm · {d.precipProbPct}%</p>
+                      <p className="num text-[12px] text-slate-100">{fmtTemp(d.maxC)}° <span className="text-[10px] text-atlas-faint">/ {fmtTemp(d.minC)}°</span></p>
+                      <p className="mono text-[8.5px] text-atlas-blue">{fmtRain(d.rainfallMm)} mm · {d.precipProbPct == null ? '—' : d.precipProbPct}%</p>
                     </div>
                   </div>
                   <div className="mt-1.5 flex items-center gap-2 text-[8px] text-atlas-faint">
-                    <Wind size={9} /> {Math.round(d.windMaxKph)} km/h
-                    <Droplets size={9} /> {d.humidityPct}%
+                    <Wind size={9} /> {d.windMaxKph == null ? '—' : Math.round(d.windMaxKph)} km/h
+                    <Droplets size={9} /> {d.humidityPct == null ? '—' : d.humidityPct}%
                   </div>
                 </div>
               ))}
@@ -256,14 +274,14 @@ export default function Forecasts() {
               <PanelHeader title="Forecast discussion" eyebrow="Rule-based summary" icon={Info} tag={<DataTag kind="derived" />} dense />
               <div className="space-y-2 p-3 text-[10.5px] leading-relaxed text-atlas-muted">
                 <p>
-                  For <span className="text-slate-200">{location?.name}</span>, the synthetic outlook shows a maximum near{' '}
-                  <span className="text-slate-200">{Math.round(stats.hottest?.maxC ?? stats.maxToday)}°C</span> and a 24-hour rainfall total of{' '}
-                  <span className="text-slate-200">{stats.rain24.toFixed(1)} mm</span>.
+                  For <span className="text-slate-200">{location?.name}</span>, the {isLive ? 'Open-Meteo' : 'synthetic'} outlook shows a maximum near{' '}
+                  <span className="text-slate-200">{stats.hottest?.maxC == null ? '—' : Math.round(stats.hottest.maxC)}°C</span> and a 24-hour rainfall total of{' '}
+                  <span className="text-slate-200">{fmtRain(stats.rain24)} mm</span>.
                 </p>
                 <p>
-                  The wettest day in this synthetic run is <span className="text-slate-200">{stats.wettest ? fmtDate(stats.wettest.date) : '—'}</span> with{' '}
-                  <span className="text-slate-200">{stats.wettest?.rainfallMm?.toFixed(1)} mm</span>. Strongest forecast wind is{' '}
-                  <span className="text-slate-200">{Math.round(stats.maxWind)} km/h</span>.
+                  The wettest day in this {isLive ? 'forecast' : 'synthetic run'} is <span className="text-slate-200">{stats.wettest ? fmtDate(stats.wettest.date) : '—'}</span> with{' '}
+                  <span className="text-slate-200">{fmtRain(stats.wettest?.rainfallMm)} mm</span>. Strongest forecast wind is{' '}
+                  <span className="text-slate-200">{stats.maxWind == null ? '—' : Math.round(stats.maxWind)} km/h</span>.
                 </p>
                 <p className="rounded-md border border-atlas-amber/15 bg-atlas-amber/[0.035] p-2 text-[9.5px] text-[#e0b370]">
                   This paragraph is generated by simple rules from the displayed numbers. It is not a meteorological forecast discussion and has no predictive skill.
@@ -273,10 +291,21 @@ export default function Forecasts() {
             <Panel>
               <PanelHeader title="Data classes" eyebrow="Provenance" icon={Gauge} dense />
               <div className="space-y-2 p-3 text-[9.5px] leading-relaxed text-atlas-muted">
-                <div className="flex items-start gap-2"><DataTag kind="synthetic-observation" /><span>First two hourly steps are labelled as synthetic observations for interface demonstration.</span></div>
-                <div className="flex items-start gap-2"><DataTag kind="synthetic-forecast" /><span>Every other hourly and daily value is a deterministic synthetic forecast.</span></div>
-                <div className="flex items-start gap-2"><DataTag kind="estimate" /><span>Derived quantities such as gusts and apparent temperature are estimates.</span></div>
-                <div className="flex items-start gap-2"><DataTag kind="unavailable" /><span>No official IMD forecast, radar nowcast or model ensemble is connected in demo mode.</span></div>
+                {isLive ? (
+                  <>
+                    <div className="flex items-start gap-2"><DataTag kind="live-current" /><span>Current conditions are Open-Meteo model values, not station observations.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="forecast" /><span>Hourly and daily values are Open-Meteo model forecasts.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="estimate" /><span>Derived quantities such as the risk index and some proxies are estimates.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="unavailable" /><span>No official IMD warning, radar nowcast or model ensemble is connected.</span></div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-start gap-2"><DataTag kind="synthetic-observation" /><span>First two hourly steps are labelled as synthetic observations for interface demonstration.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="synthetic-forecast" /><span>Every other hourly and daily value is a deterministic synthetic forecast.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="estimate" /><span>Derived quantities such as gusts and apparent temperature are estimates.</span></div>
+                    <div className="flex items-start gap-2"><DataTag kind="unavailable" /><span>No official IMD forecast, radar nowcast or model ensemble is connected in demo mode.</span></div>
+                  </>
+                )}
               </div>
             </Panel>
           </div>
@@ -324,7 +353,20 @@ export default function Forecasts() {
 
       <div className="mt-3">
         <InfoNote variant="warning" title="Forecast limitations">
-          {weather.meta?.limitations?.join(' ') || 'Synthetic forecast values are generated for interface demonstration.'} There is no ensemble, bias correction or official model guidance behind these numbers. Always check IMD and district administration forecasts before travel or safety decisions.
+          {weather.meta?.limitations?.join(' ') || 'Synthetic forecast values are generated for interface demonstration.'}{' '}
+          {isLive
+            ? 'Open-Meteo model output is not an official IMD or NDMA warning. There is no ensemble or bias correction in this interface.'
+            : 'There is no ensemble, bias correction or official model guidance behind these numbers.'}{' '}
+          Always check IMD and district administration forecasts before travel or safety decisions.
+          {meta.attribution && (
+            <>
+              {' '}
+              <a href={meta.attributionUrl || 'https://open-meteo.com/'} target="_blank" rel="noreferrer" className="text-atlas-cyan hover:underline">
+                {meta.attribution}
+              </a>
+              .
+            </>
+          )}
         </InfoNote>
       </div>
     </div>

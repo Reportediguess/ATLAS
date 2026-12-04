@@ -80,9 +80,13 @@ def sos_dict(row: sqlite3.Row) -> dict[str, Any]:
         "location": decode_json(row["location"], None),
         "profileSnapshot": decode_json(row["profile_snapshot"], None),
         "status": row["status"],
+        "assignedVolunteerId": row["assigned_volunteer_id"],
+        "assignedVolunteerName": row["assigned_volunteer_name"],
         "createdAtClient": row["created_at_client"],
         "receivedAt": row["received_at"],
         "acknowledgedAt": row["acknowledged_at"],
         "acknowledgedBy": row["acknowledged_by"],
+        "acceptedAt": row["accepted_at"],
+        "updatedAt": row["updated_at"] or row["received_at"],
         "isDemo": True,
     }

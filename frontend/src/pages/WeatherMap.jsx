@@ -26,6 +26,8 @@ import { useLocation } from '../context/LocationContext'
 import { LOCATION_CATALOGUE, customLocation, findLocation, nearestLocation } from '../data/locations'
 import { generateWeather } from '../data/weather'
 import { computeHazardRisk } from '../lib/risk'
+import { useActiveBaseMap } from '../lib/useBaseMap'
+import { HISTORICAL_EVENTS } from '../data/disasters'
 import { cn, fmtDateTime, relativeTime } from '../lib/utils'
 
 const RISK_TONE = { green: 'green', cyan: 'cyan', amber: 'amber', red: 'red', violet: 'violet' }
@@ -36,6 +38,7 @@ export default function WeatherMap() {
   const [layer, setLayer] = useState('temperature')
   const [overlays, setOverlays] = useState({ risk: false, warnings: true, historical: false, volunteers: false })
   const [pinned, setPinned] = useState(null)
+  const activeBaseMap = useActiveBaseMap()
 
   const activeLayer = MAP_LAYER_MAP[layer] || MAP_LAYER_MAP.temperature
 
@@ -63,7 +66,7 @@ export default function WeatherMap() {
       <PageHeader
         eyebrow="Geospatial intelligence"
         title="Weather map"
-        description="Explore a synthetic weather field, composite hazard zones, sample warning polygons and curated historical events on an OpenStreetMap base. Click any city marker or the map to change context."
+        description="Explore an illustrative synthetic weather field, composite hazard zones, sample warning polygons and curated historical events on an OpenStreetMap base. The selected location panel uses the current weather bundle. Click any city marker or the map to change context."
         tags={
           <>
             <DataTag kind="demo" />
@@ -81,7 +84,7 @@ export default function WeatherMap() {
         <Panel className="overflow-hidden">
           <PanelHeader
             title={`${activeLayer.label} field`}
-            eyebrow="OpenStreetMap · CARTO dark base"
+            eyebrow={`Base map · ${activeBaseMap.label}`}
             icon={Layers}
             tag={<DataTag kind="synthetic-forecast" />}
             dense
@@ -99,7 +102,7 @@ export default function WeatherMap() {
               onSelectLocation={(loc) => setLocation(loc, 'map')}
               riskZones={riskZones}
               alerts={alerts}
-              events={[]}
+              events={HISTORICAL_EVENTS}
               overlays={overlays}
               onToggleOverlay={toggleOverlay}
               activeLayer={layer}
@@ -132,7 +135,7 @@ export default function WeatherMap() {
             <span className="flex items-center gap-1.5">
               <StatusDot tone="amber" /> Synthetic field at {activeLayer.label.toLowerCase()} · {layerSummary(layer, centreValue)} at selected point
             </span>
-            <span>Base map © OpenStreetMap contributors · © CARTO</span>
+            <span>Base map © {activeBaseMap.textAttribution} · {activeBaseMap.requiresKey ? 'provider key' : 'no API key required'}</span>
           </div>
         </Panel>
 
@@ -166,9 +169,16 @@ export default function WeatherMap() {
                 ))}
               </div>
               <div className="mt-2 flex items-center justify-between text-[8.5px] text-atlas-faint">
-                <span>{weather?.meta?.observedAt ? `Updated ${relativeTime(weather.meta.observedAt)}` : '—'}</span>
+                <span>{weather?.meta?.fetchedAt ? `Last successful update ${relativeTime(weather.meta.fetchedAt)}` : '—'}</span>
                 <Link to="/app/dashboard" className="text-atlas-cyan hover:underline">Dashboard →</Link>
               </div>
+              {weather?.meta?.attribution && (
+                <p className="mt-1 text-[8px] text-atlas-faint">
+                  <a href={weather.meta.attributionUrl || 'https://open-meteo.com/'} target="_blank" rel="noreferrer" className="text-atlas-cyan hover:underline">
+                    {weather.meta.attribution}
+                  </a>
+                </p>
+              )}
             </div>
           </Panel>
 
@@ -258,7 +268,7 @@ export default function WeatherMap() {
 
       <div className="mt-3">
         <InfoNote variant="warning" title="Map limitations">
-          The heat overlay is a deterministic synthetic pattern over a dark basemap — it is not a meteorological analysis. Warning polygons and historical markers are sample/curated overlays. Risk circles represent an uncalibrated index, not probability or expected damage. Base-map availability depends on OpenStreetMap/CARTO tile servers.
+          The heat overlay is a deterministic synthetic pattern over a dark basemap — it is not a meteorological analysis. Warning polygons and historical markers are sample/curated overlays. Risk circles represent an uncalibrated index, not probability or expected damage. The base map uses OpenStreetMap tiles by default and needs no API key; an optional CARTO key can switch the dark base.
         </InfoNote>
       </div>
     </div>

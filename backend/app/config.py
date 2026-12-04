@@ -34,6 +34,13 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except ValueError:
+        return default
+
+
 BASE_URL = os.getenv("ATLAS_PUBLIC_URL", "http://127.0.0.1:8000").rstrip("/")
 SECRET_KEY = os.getenv("ATLAS_SECRET_KEY", "atlas-dev-only-change-me")
 TOKEN_TTL_MINUTES = _int("ATLAS_TOKEN_TTL_MINUTES", 720)
@@ -49,14 +56,40 @@ CORS_ORIGINS = [
     if origin.strip()
 ]
 
-LIVE_WEATHER = _bool("ATLAS_LIVE_WEATHER", False)
+LIVE_WEATHER = _bool("ATLAS_LIVE_WEATHER", True)
 OPEN_METEO_BASE = os.getenv("ATLAS_OPEN_METEO_BASE", "https://api.open-meteo.com/v1")
+OPEN_METEO_GEOCODING_BASE = os.getenv(
+    "ATLAS_OPEN_METEO_GEOCODING_BASE", "https://geocoding-api.open-meteo.com/v1"
+)
 WEATHER_TIMEOUT_SECONDS = _int("ATLAS_WEATHER_TIMEOUT", 8)
+WEATHER_CACHE_SECONDS = _int("ATLAS_WEATHER_CACHE_SECONDS", 600)
+GEOCODE_CACHE_SECONDS = _int("ATLAS_GEOCODE_CACHE_SECONDS", 86400)
+OPEN_METEO_ATTRIBUTION = "Weather data by Open-Meteo (CC BY 4.0)"
+OPEN_METEO_URL = "https://open-meteo.com/"
 
 LLM_API_KEY = os.getenv("ATLAS_LLM_API_KEY", "").strip()
 LLM_BASE_URL = os.getenv("ATLAS_LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/")
 LLM_MODEL = os.getenv("ATLAS_LLM_MODEL", "").strip()
 LLM_TIMEOUT_SECONDS = _int("ATLAS_LLM_TIMEOUT", 30)
+LLM_MAX_TOKENS = _int("ATLAS_LLM_MAX_TOKENS", 900)
+LLM_TEMPERATURE = _float("ATLAS_LLM_TEMPERATURE", 0.3)
+LLM_STREAM = _bool("ATLAS_LLM_STREAM", True)
+LLM_TOOLS = _bool("ATLAS_LLM_TOOLS", True)
+LLM_EMBEDDING_MODEL = os.getenv("ATLAS_LLM_EMBEDDING_MODEL", "").strip()
+
+# A local OpenAI-compatible server (for example Ollama at
+# http://127.0.0.1:11434/v1) can be used by pointing ATLAS_LLM_BASE_URL at it.
+# This value is informational and is shown in the status endpoint.
+LOCAL_LLM_BASE_URL = os.getenv("ATLAS_LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
+
+# Assistant request limits. These apply per authenticated user.
+AI_MAX_MESSAGE_CHARS = _int("ATLAS_AI_MAX_MESSAGE_CHARS", 4000)
+AI_MAX_HISTORY_MESSAGES = _int("ATLAS_AI_MAX_HISTORY_MESSAGES", 12)
+AI_MAX_CONTEXT_CHARS = _int("ATLAS_AI_MAX_CONTEXT_CHARS", 14000)
+AI_MAX_TOOL_ROUNDS = _int("ATLAS_AI_MAX_TOOL_ROUNDS", 3)
+AI_RATE_LIMIT_PER_MINUTE = _int("ATLAS_AI_RATE_LIMIT_PER_MINUTE", 10)
+AI_DAILY_LIMIT = _int("ATLAS_AI_DAILY_LIMIT", 250)
+AI_USAGE_RETENTION_DAYS = _int("ATLAS_AI_USAGE_RETENTION_DAYS", 30)
 
 DEMO_PASSWORD = os.getenv("ATLAS_DEMO_PASSWORD", "AtlasDemo#2026")
 

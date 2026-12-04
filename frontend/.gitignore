@@ -1,0 +1,8 @@
+# Frontend dependencies and build output
+node_modules/
+dist/
+.vite/
+
+# Local environment (map keys and other local overrides) — never commit
+.env.local
+.env.*.local

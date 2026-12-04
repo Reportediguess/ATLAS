@@ -173,9 +173,35 @@ def risk_level(index: float) -> dict[str, Any]:
     return RISK_LEVELS[-1]
 
 
-def _round(value: float, digits: int = 0) -> float:
+def _round(value: float | None, digits: int = 0) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
     factor = 10 ** digits
-    return round(float(value) * factor) / factor
+    return round(number * factor) / factor
+
+
+def _scaled(value: Any, factor: float = 100, digits: int = 0) -> float | None:
+    if value is None:
+        return None
+    try:
+        return _round(float(value) * factor, digits)
+    except (TypeError, ValueError):
+        return None
+
+
+def _complement(value: Any) -> float | None:
+    if value is None:
+        return None
+    try:
+        return 1 - float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _ramp(value: Any, lo: float, hi: float) -> float | None:
@@ -221,34 +247,93 @@ def _factor(
     }
 
 
-def _sum(rows: list[dict[str, Any]], key: str) -> float:
-    total = 0.0
+def _sum(rows: list[dict[str, Any]], key: str) -> float | None:
+    values: list[float] = []
     for row in rows:
+        value = row.get(key)
+        if value is None:
+            continue
         try:
-            total += float(row.get(key) or 0)
+            values.append(float(value))
         except (TypeError, ValueError):
             continue
-    return total
+    return sum(values) if values else None
 
 
-def _windows(weather: dict[str, Any]) -> dict[str, float]:
+def _max_or_none(values: list[Any]) -> float | None:
+    numbers: list[float] = []
+    for value in values:
+        if value is None:
+            continue
+        try:
+            numbers.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    return max(numbers) if numbers else None
+
+
+def _min_or_none(values: list[Any]) -> float | None:
+    numbers: list[float] = []
+    for value in values:
+        if value is None:
+            continue
+        try:
+            numbers.append(float(value))
+        except (TypeError, ValueError):
+            continue
+    return min(numbers) if numbers else None
+
+
+LIVE_SOURCE = {
+    "Synthetic demo observation": "Open-Meteo model current conditions",
+    "Synthetic demo forecast": "Open-Meteo model forecast",
+    "Derived from demo weather (proxy)": "Derived from Open-Meteo weather (proxy)",
+}
+
+
+def _relabel_for_mode(factors: list[dict[str, Any]], data_mode: str) -> list[dict[str, Any]]:
+    """Make provenance strings match the weather bundle actually in use."""
+    if data_mode != "live":
+        return factors
+    for factor in factors:
+        source = factor.get("source")
+        factor["source"] = LIVE_SOURCE.get(source, source)
+        note = factor.get("note") or ""
+        note = note.replace("Derived from synthetic", "Derived from Open-Meteo")
+        note = note.replace("Synthetic", "Open-Meteo")
+        note = note.replace("synthetic", "Open-Meteo")
+        note = note.replace("demo weather", "Open-Meteo weather")
+        factor["note"] = note
+    return factors
+
+
+def _windows(weather: dict[str, Any]) -> dict[str, float | None]:
     hourly = weather.get("hourly") or []
     daily = weather.get("daily") or []
     current = weather.get("current") or {}
     next_3 = daily[:3]
-    max_temps = [current.get("tempC") or 0] + [d.get("maxC") or 0 for d in next_3]
-    min_temps = [d.get("minC") for d in next_3 if d.get("minC") is not None] or [99]
+    rain24 = _sum(hourly[:24], "rainfallMm")
+    rain48 = _sum(hourly[:48], "rainfallMm")
+    rainy_max = _max_or_none([d.get("maxC") for d in next_3])
+    hot_days = (
+        sum(1 for d in next_3 + daily[3:5] if d.get("maxC") is not None and float(d["maxC"]) >= 37)
+        if any(d.get("maxC") is not None for d in daily[:5])
+        else None
+    )
     return {
-        "rain24": _sum(hourly[:24], "rainfallMm"),
-        "rain48": _sum(hourly[:48], "rainfallMm"),
-        "rain72": _sum(hourly[:48], "rainfallMm") + float(daily[2].get("rainfallMm") or 0 if len(daily) > 2 else 0),
-        "rain7d": sum(float(d.get("rainfallMm") or 0) for d in daily),
-        "maxTemp": max(max_temps),
-        "minTemp": min(min_temps),
-        "hotDays": sum(1 for d in daily[:5] if (d.get("maxC") or 0) >= 37),
-        "windyMax": max(
-            [current.get("gustKph") or 0]
-            + [d.get("windMaxKph") or 0 for d in daily[:2]]
+        "rain24": rain24,
+        "rain48": rain48,
+        "rain72": (
+            rain48 + float(daily[2].get("rainfallMm") or 0)
+            if rain48 is not None and len(daily) > 2
+            else rain48
+        ),
+        "rain7d": _sum(daily, "rainfallMm"),
+        "maxTemp": _max_or_none([current.get("tempC"), rainy_max]),
+        "minTemp": _min_or_none([d.get("minC") for d in next_3]),
+        "hotDays": hot_days,
+        "windyMax": _max_or_none(
+            [current.get("gustKph")] + [d.get("windMaxKph") for d in daily[:2]]
         ),
     }
 
@@ -258,7 +343,7 @@ def _flood(weather: dict[str, Any], location: dict[str, Any], win: dict[str, flo
     return [
         _factor(key="rain24", label="24-hour rainfall", value=_round(win["rain24"], 1), unit="mm", score=_ramp(win["rain24"], 0, 120), weight=0.30, kind="forecast", source=SOURCE["synthetic_forecast"], note="Accumulated from the next 24 hourly forecast steps."),
         _factor(key="rain72", label="72-hour rainfall", value=_round(win["rain72"], 1), unit="mm", score=_ramp(win["rain72"], 0, 260), weight=0.20, kind="forecast", source=SOURCE["synthetic_forecast"], note="48 hourly steps plus the third daily total."),
-        _factor(key="soil", label="Soil moisture", value=_round((c.get("soilMoisture") or 0) * 100), unit="% saturation", score=_ramp(c.get("soilMoisture"), 0.15, 0.9), weight=0.22, kind="estimate", source=SOURCE["derived"], group="Hydrological", note="Derived proxy, not a gauge or satellite retrieval."),
+        _factor(key="soil", label="Soil moisture", value=_scaled(c.get("soilMoisture")), unit="% saturation", score=_ramp(c.get("soilMoisture"), 0.15, 0.9), weight=0.22, kind="estimate", source=SOURCE["derived"], group="Hydrological", note="Derived proxy, not a gauge or satellite retrieval."),
         _factor(key="humidity", label="Relative humidity", value=c.get("humidityPct"), unit="%", score=_ramp(c.get("humidityPct"), 40, 95), weight=0.08, kind="observation", source=SOURCE["synthetic"], note="Synthetic local humidity."),
         _factor(key="terrain", label="Terrain / drainage proxy", value=location.get("elevation"), unit="m elevation", score=_ramp(location.get("elevation"), 900, 5), weight=0.10, kind="estimate", source=SOURCE["derived"], group="Terrain", note="Low elevation is used as a coarse drainage proxy. No DEM or drainage network is connected."),
         _factor(key="river", label="River gauge level", value=None, unit="", score=None, weight=0.10, kind="unavailable", source=SOURCE["unavailable"], group="Hydrological", note="Central Water Commission gauge feed not configured."),
@@ -281,7 +366,7 @@ def _cyclone(weather: dict[str, Any], location: dict[str, Any], win: dict[str, f
 def _thunderstorm(weather: dict[str, Any], location: dict[str, Any], win: dict[str, float]) -> list[dict[str, Any]]:
     c = weather["current"]
     return [
-        _factor(key="cape", label="CAPE (instability)", value=round(c.get("capeJkg") or 0), unit="J/kg", score=_ramp(c.get("capeJkg"), 400, 4500), weight=0.32, kind="estimate", source=SOURCE["derived"], note="Derived from synthetic temperature and humidity — not a sounding."),
+        _factor(key="cape", label="CAPE (instability)", value=_round(c.get("capeJkg")), unit="J/kg", score=_ramp(c.get("capeJkg"), 400, 4500), weight=0.32, kind="estimate", source=SOURCE["derived"], note="Derived from synthetic temperature and humidity - not a sounding."),
         _factor(key="humidity", label="Relative humidity", value=c.get("humidityPct"), unit="%", score=_ramp(c.get("humidityPct"), 45, 95), weight=0.18, kind="observation", source=SOURCE["synthetic"], note="Moisture availability proxy."),
         _factor(key="gust", label="Wind gusts", value=c.get("gustKph"), unit="km/h", score=_ramp(c.get("gustKph"), 25, 110), weight=0.18, kind="estimate", source=SOURCE["derived"], note="Downburst potential proxy."),
         _factor(key="rain", label="Rainfall intensity", value=c.get("rainfallMm"), unit="mm/h", score=_ramp(c.get("rainfallMm"), 0, 30), weight=0.12, kind="observation", source=SOURCE["synthetic"], note="Synthetic hourly intensity."),
@@ -298,7 +383,7 @@ def _heatwave(weather: dict[str, Any], location: dict[str, Any], win: dict[str, 
         _factor(key="humidity", label="Relative humidity", value=c.get("humidityPct"), unit="%", score=_ramp(c.get("humidityPct"), 30, 92), weight=0.10, kind="observation", source=SOURCE["synthetic"], note="Humidity increases heat stress in hot conditions."),
         _factor(key="duration", label="Hot-day duration", value=win["hotDays"], unit="days ≥37°C", score=_ramp(win["hotDays"], 0, 5), weight=0.18, kind="forecast", source=SOURCE["synthetic_forecast"], note="Counts forecast days at or above 37°C."),
         _factor(key="night", label="Night-time relief", value=_round(win["minTemp"], 1), unit="°C min", score=_ramp(win["minTemp"], 24, 34), weight=0.10, kind="forecast", source=SOURCE["synthetic_forecast"], note="Warmer nights reduce recovery."),
-        _factor(key="dryness", label="Surface dryness", value=_round((1 - (c.get("soilMoisture") or 0)) * 100), unit="% dry proxy", score=_ramp(1 - (c.get("soilMoisture") or 0), 0.15, 0.85), weight=0.10, kind="estimate", source=SOURCE["derived"], group="Land surface", note="Low soil moisture amplifies surface heating."),
+        _factor(key="dryness", label="Surface dryness", value=_scaled(_complement(c.get("soilMoisture"))), unit="% dry proxy", score=_ramp(_complement(c.get("soilMoisture")), 0.15, 0.85), weight=0.10, kind="estimate", source=SOURCE["derived"], group="Land surface", note="Low soil moisture amplifies surface heating."),
     ]
 
 
@@ -309,7 +394,7 @@ def _landslide(weather: dict[str, Any], location: dict[str, Any], win: dict[str,
     return [
         _factor(key="rain72", label="72-hour rainfall", value=_round(win["rain72"], 1), unit="mm", score=_ramp(win["rain72"], 0, 320), weight=0.30, kind="forecast", source=SOURCE["synthetic_forecast"], note="Accumulated rainfall proxy."),
         _factor(key="rain24", label="24-hour rainfall", value=_round(win["rain24"], 1), unit="mm", score=_ramp(win["rain24"], 0, 160), weight=0.20, kind="forecast", source=SOURCE["synthetic_forecast"], note="Short-duration trigger proxy."),
-        _factor(key="soil", label="Soil moisture", value=_round((c.get("soilMoisture") or 0) * 100), unit="% saturation", score=_ramp(c.get("soilMoisture"), 0.2, 0.95), weight=0.20, kind="estimate", source=SOURCE["derived"], group="Hydrological", note="Antecedent moisture proxy."),
+        _factor(key="soil", label="Soil moisture", value=_scaled(c.get("soilMoisture")), unit="% saturation", score=_ramp(c.get("soilMoisture"), 0.2, 0.95), weight=0.20, kind="estimate", source=SOURCE["derived"], group="Hydrological", note="Antecedent moisture proxy."),
         _factor(key="slope", label="Terrain / slope proxy", value=location.get("elevation"), unit="m elevation", score=slope_score, weight=0.15, kind="estimate", source=SOURCE["derived"], group="Terrain", note="Elevation is a weak proxy for slope; no DEM or slope-stability model."),
         _factor(key="geology", label="Geology / land use", value=None, unit="", score=None, weight=0.15, kind="unavailable", source=SOURCE["unavailable"], group="Terrain", note="No geological survey or land-use layer connected."),
     ]
@@ -322,7 +407,7 @@ def _wildfire(weather: dict[str, Any], location: dict[str, Any], win: dict[str, 
         _factor(key="humidity", label="Relative humidity", value=c.get("humidityPct"), unit="%", score=_ramp(c.get("humidityPct"), 85, 15), weight=0.26, kind="observation", source=SOURCE["synthetic"], note="Lower humidity increases the score."),
         _factor(key="wind", label="Wind speed", value=c.get("windKph"), unit="km/h", score=_ramp(c.get("windKph"), 5, 60), weight=0.20, kind="observation", source=SOURCE["synthetic"], note="Wind-driven spread potential."),
         _factor(key="dryDays", label="7-day rainfall deficit", value=_round(win["rain7d"], 1), unit="mm", score=_ramp(win["rain7d"], 35, 0), weight=0.16, kind="forecast", source=SOURCE["synthetic_forecast"], group="Land surface", note="Lower accumulated rainfall increases the score."),
-        _factor(key="dryness", label="Soil dryness proxy", value=_round((1 - (c.get("soilMoisture") or 0)) * 100), unit="% dry proxy", score=_ramp(1 - (c.get("soilMoisture") or 0), 0.15, 0.85), weight=0.12, kind="estimate", source=SOURCE["derived"], group="Land surface", note="Not equivalent to dead fuel moisture."),
+        _factor(key="dryness", label="Soil dryness proxy", value=_scaled(_complement(c.get("soilMoisture"))), unit="% dry proxy", score=_ramp(_complement(c.get("soilMoisture")), 0.15, 0.85), weight=0.12, kind="estimate", source=SOURCE["derived"], group="Land surface", note="Not equivalent to dead fuel moisture."),
         _factor(key="fuel", label="Fuel moisture / load", value=None, unit="", score=None, weight=0.06, kind="unavailable", source=SOURCE["unavailable"], group="Land surface", note="No vegetation or fuel-moisture dataset connected."),
     ]
 
@@ -397,8 +482,9 @@ def _summary(hazard_id: str, level_label: str, missing_count: int, coverage: flo
 
 def compute_hazard_risk(hazard_id: str, weather: dict[str, Any], location: dict[str, Any]) -> dict[str, Any]:
     hazard = next((h for h in HAZARDS if h["id"] == hazard_id), HAZARDS[0])
+    data_mode = (weather.get("meta") or {}).get("dataMode", "demo")
     win = _windows(weather)
-    factors = BUILDERS[hazard["id"]](weather, location, win)
+    factors = _relabel_for_mode(BUILDERS[hazard["id"]](weather, location, win), data_mode)
 
     available = [f for f in factors if f["available"]]
     coverage = sum(f["weight"] for f in available)
@@ -450,7 +536,7 @@ def compute_hazard_risk(hazard_id: str, weather: dict[str, Any], location: dict[
         "missingInputs": [{"label": m["label"], "note": m["note"], "source": m["source"]} for m in missing],
         "assessmentPeriod": {"from": now, "to": None, "hours": hazard["periodHours"]},
         "dataFreshness": (weather.get("meta") or {}).get("observedAt"),
-        "dataMode": (weather.get("meta") or {}).get("dataMode", "demo"),
+        "dataMode": data_mode,
         "generatedAt": now,
         "methodology": "ATLAS composite hazard index v0.9 — rule-based weighted factors, renormalised over available inputs. Uncalibrated.",
         "disclaimer": RISK_DISCLAIMER,

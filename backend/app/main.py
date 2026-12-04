@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 from .config import CORS_ORIGINS, DISCLAIMER, FRONTEND_DIST, LIVE_WEATHER
 from .data import ALERT_META, DISASTER_META
 from .db import init_db
-from .routers import ai, alerts, auth, disasters, requests, risk, sos, volunteers, weather
+from .routers import ai, alerts, auth, disasters, geocode, notifications, requests, risk, sos, volunteers, weather
 from .services.ai_service import engine_status
 from .services.risk_service import risk_meta
 from .utils import iso
@@ -50,7 +50,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-for module in (auth, weather, risk, alerts, disasters, volunteers, requests, sos, ai):
+for module in (auth, weather, geocode, risk, alerts, disasters, volunteers, requests, sos, notifications, ai):
     app.include_router(module.router, prefix="/api")
 
 
@@ -83,13 +83,19 @@ def api_index():
             "/api/auth/register",
             "/api/auth/me",
             "/api/weather",
+            "/api/geocode",
             "/api/risk",
             "/api/alerts",
             "/api/disasters",
             "/api/volunteers",
             "/api/requests",
             "/api/sos",
+            "/api/sos/inbox",
+            "/api/notifications",
             "/api/ai/chat",
+            "/api/ai/chat/stream",
+            "/api/ai/status",
+            "/api/ai/usage",
         ],
     }
 

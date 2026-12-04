@@ -1,0 +1,59 @@
+{
+  "name": "ATLAS AI — Emergency SOS",
+  "short_name": "ATLAS SOS",
+  "description": "Offline-first emergency SOS interface with saved-on-device requests, volunteer matching status and in-app updates.",
+  "id": "/",
+  "start_url": "/app/sos",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#04080F",
+  "theme_color": "#04080F",
+  "categories": ["safety", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/atlas-mark.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Create an SOS",
+      "short_name": "Create SOS",
+      "url": "/app/sos",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Volunteer SOS inbox",
+      "short_name": "Inbox",
+      "url": "/app/volunteers?tab=inbox",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ]
+}

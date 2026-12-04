@@ -30,12 +30,12 @@ and local authorities.
 
 | Area | What the app does |
 | --- | --- |
-| Weather | Synthetic by default, clearly labelled. Optional Open-Meteo mode is off unless configured. |
+| Weather | Live Open-Meteo model output by default (not station observations), with a clearly labelled synthetic fallback on failure. |
 | Risk | Rule-based 0–100 composite index, **never a probability**. Missing inputs reduce coverage and are shown. |
 | Earthquakes | Excluded from weather-driven risk. Explained in the interface. |
 | Alerts | Fictional sample bulletins, marked `isDemo`, separate from individual SOS requests. |
 | History | Small curated public-record sample with per-event source attribution and caveats. |
-| Assistant | Deterministic rule engine by default; a generative model is used only when configured, and fallbacks are labelled. |
+| Assistant | Offline knowledge mode by default; a generative model is used only when configured, and provider failures are labelled. |
 | SOS | IndexedDB-first, original timestamp preserved, retries are idempotent, SENT only after backend confirmation. |
 | Maps | OpenStreetMap/CARTO basemap with visible attribution. Volunteer positions are city centroids, not tracking. |
 | Reports | Every PDF/CSV carries date, location, data class, sources and limitations. |
@@ -105,10 +105,20 @@ and local authorities.
 - Print-friendly view.
 
 ### Assistant
-- Context-grounded chat in **English and Hindi**.
-- Engine disclosure: rule-based vs generative, with visible fallback labelling.
-- Suggested prompts, conversation history in local storage, copy-to-clipboard.
-- Does not send precise coordinates to the assistant.
+- General-purpose chat in **English and Hindi**: science, maths, history,
+  geography, programming, everyday questions and ATLAS-specific data.
+- Two clearly separated engines:
+  - **Generative** — an OpenAI-compatible model configured on the backend, with
+    retrieval, read-only ATLAS tools and streaming (SSE).
+  - **Offline knowledge** — the honest default when no model is configured.
+    Answers come from bundled preparedness guidance, the dashboard context and a
+    safe local calculator, and are labelled *not a language model*.
+- Conversation memory (last 12 messages), new chat, history, clear, stop,
+  regenerate, retry, copy, Markdown/code/tables and suggested prompts.
+- Source attribution for retrieved guidance, visible tool usage and provider
+  fallback labels. No precise coordinates are sent to the model.
+- See [`AI-IMPLEMENTATION.md`](AI-IMPLEMENTATION.md) for architecture, provider
+  setup and the online/offline contract.
 
 ### Settings & accessibility
 - Language, timestamps, notifications, reduced motion and high contrast.
@@ -187,15 +197,26 @@ python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 If `frontend/dist/index.html` exists, the backend serves the built SPA at
 `http://127.0.0.1:8000/` alongside the API.
 
-### 5.4 One-command start (Windows)
+### 5.4 One-command start and stop (Windows)
 
 ```powershell
 cd C:\ATLAS
-powershell -ExecutionPolicy Bypass -File .\start-atlas.ps1
+.\start-atlas.ps1          # or double-click start-atlas.cmd
 ```
 
-This opens the backend and frontend in separate terminals and prints the URLs.
-Use `-Install` to install dependencies first.
+`start-atlas.ps1` launches the backend and frontend as background processes,
+writes PID files and logs under `.atlas\`, waits for both to respond, then opens
+the browser. Options: `-Install` (install dependencies), `-NoBrowser`, and
+`-Reload` (uvicorn auto-reload).
+
+Stop everything with:
+
+```powershell
+.\stop-atlas.ps1           # or double-click stop-atlas.cmd
+```
+
+`stop-atlas.ps1 -Force` also terminates a listener on port 8000 or 5173 that was
+started manually rather than by the script.
 
 ---
 
@@ -209,14 +230,44 @@ conservative.
 | `ATLAS_SECRET_KEY` | dev placeholder | JWT signing key. **Change for shared use.** |
 | `ATLAS_DB_PATH` | `./atlas.db` | SQLite file location. |
 | `ATLAS_DEMO_PASSWORD` | `AtlasDemo#2026` | Password for the three seeded accounts. |
-| `ATLAS_LIVE_WEATHER` | `false` | `true` tries Open-Meteo, then falls back with a label. |
-| `ATLAS_LLM_API_KEY` | empty | Enables the optional generative assistant. |
+| `ATLAS_LIVE_WEATHER` | `true` | Use Open-Meteo; falls back to a clearly labelled synthetic bundle on failure. |
+| `ATLAS_WEATHER_CACHE_SECONDS` | `600` | In-process weather cache TTL. Manual refresh bypasses it. |
+| `ATLAS_GEOCODE_CACHE_SECONDS` | `86400` | In-process geocoding cache TTL. |
+| `ATLAS_OPEN_METEO_GEOCODING_BASE` | Open-Meteo geocoding | Place-search endpoint used by `/api/geocode`. |
+| `ATLAS_LLM_API_KEY` | empty | Enables the generative assistant. Backend only. |
 | `ATLAS_LLM_MODEL` | empty | Model name for the OpenAI-compatible endpoint. |
+| `ATLAS_LLM_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible base URL. |
+| `ATLAS_LLM_TIMEOUT` | `30` | Provider timeout in seconds. |
+| `ATLAS_LLM_MAX_TOKENS` | `900` | Answer token cap. |
+| `ATLAS_LLM_STREAM` | `true` | Stream tokens over SSE. |
+| `ATLAS_LLM_TOOLS` | `true` | Allow read-only ATLAS tools. |
+| `ATLAS_AI_RATE_LIMIT_PER_MINUTE` | `10` | Per-user minute limit. |
+| `ATLAS_AI_DAILY_LIMIT` | `250` | Per-user daily limit. |
+| `ATLAS_AI_MAX_MESSAGE_CHARS` | `4000` | Maximum question length. |
 | `ATLAS_CORS_ORIGINS` | local origins | Allowed browser origins. |
 | `ATLAS_FRONTEND_DIST` | `../frontend/dist` | Built SPA directory. |
 
 To point the frontend at a remote API, set `VITE_API_URL` at build/dev time
 (e.g. `VITE_API_URL=https://api.example.com/api`).
+
+### 6.1 Map tiles
+
+The map works with no key: it uses OpenStreetMap's standard raster tiles,
+lightly filtered to match the dark theme.
+
+| Frontend variable | Default | Effect |
+| --- | --- | --- |
+| `VITE_MAP_PROVIDER` | `osm` (auto) | `osm` or `carto`. Defaults to `carto` when a CARTO key is set. |
+| `VITE_CARTO_API_KEY` | empty | Optional CARTO Basemaps key for the dark base map. |
+
+Copy `frontend/.env.local.example` to `frontend/.env.local` (gitignored) to
+configure a key. CARTO raster tiles require a free key appended as `?key=...`
+(request one at <https://carto.com/basemaps/apikey>); without it CARTO returns
+an "API key required" watermark, so ATLAS falls back to OpenStreetMap.
+
+`VITE_` values are bundled into the browser build and are therefore public.
+Restrict the key to your domains in the CARTO dashboard and never put private
+server credentials in a `VITE_` variable.
 
 ---
 
@@ -226,8 +277,8 @@ To point the frontend at a remote API, set `VITE_API_URL` at build/dev time
 C:\ATLAS
 ├─ frontend/
 │  ├─ src/
-│  │  ├─ components/        UI primitives, charts, maps, layout
-│  │  ├─ context/           Auth, Data, Requests, SOS, Chat, Settings, Location, UI, Toast
+│  │  ├─ components/        UI primitives, charts, maps, layout, ai/Markdown
+│  │  ├─ context/           Auth, Data, Requests, SOS, Chat, Settings, Location, UI, Toast, Inbox
 │  │  ├─ data/              Locations, weather generator, hazards, disasters, alerts, volunteers
 │  │  ├─ lib/               API client, risk engine, IndexedDB, assistant, utilities
 │  │  ├─ pages/             Dashboard, Map, Forecasts, Risk, Historical, Alerts, SOS, Volunteers,
@@ -239,7 +290,8 @@ C:\ATLAS
 ├─ backend/
 │  ├─ app/
 │  │  ├─ routers/           auth, weather, risk, alerts, disasters, volunteers, requests, sos, ai
-│  │  ├─ services/          weather provider, risk engine, assistant
+│  │  ├─ services/          weather provider, risk engine, assistant, RAG, AI tools
+│  │  ├─ knowledge/         Bundled Markdown preparedness and platform docs
 │  │  ├─ config.py          Environment configuration
 │  │  ├─ db.py              SQLite schema and helpers
 │  │  ├─ seed.py            Demo accounts, volunteers, requests
@@ -315,8 +367,10 @@ All endpoints are under `/api`.
 | POST | `/sos` | Bearer | Idempotent SOS receipt. |
 | GET | `/sos` | Bearer | SOS records visible to the role. |
 | POST | `/sos/{id}/acknowledge` | Volunteer/Admin | Acknowledge an SOS record. |
-| POST | `/ai/chat` | Optional | Context-grounded assistant response. |
-| GET | `/ai/status` | — | Discloses the active assistant engine. |
+| POST | `/ai/chat` | Bearer | Context-grounded assistant response (JSON). |
+| POST | `/ai/chat/stream` | Bearer | Same request, streamed as SSE events. |
+| GET | `/ai/status` | — | Discloses the active engine, model, knowledge and limits. |
+| GET | `/ai/usage` | Bearer | Per-user request/token counters for today. |
 
 Role authorization is enforced server-side: only volunteers/admins can accept
 or change response status, only the requester or an admin can cancel, and only
@@ -342,6 +396,12 @@ Run through this after installation:
 - [ ] Toggle volunteer location sharing and use “Stop all location sharing”.
 - [ ] Export a PDF and at least one CSV; check the embedded date/location/provenance.
 - [ ] Ask the assistant a flood-risk question in English and Hindi.
+- [ ] Ask a general question (e.g. “explain photosynthesis”) and confirm the
+      engine label says *offline knowledge* when no model is configured.
+- [ ] Ask “what is 17*23+5?” and confirm the local calculator returns 396.
+- [ ] Stop a response mid-stream, then regenerate it.
+- [ ] Confirm retrieved sources and any tool names are shown under the answer.
+- [ ] Reload the page and confirm conversation history is restored locally.
 - [ ] Resize to mobile width and check navigation, SOS access and tables.
 - [ ] Enable reduced motion and high contrast in Settings.
 
@@ -360,7 +420,12 @@ Run through this after installation:
 - Volunteer profiles, requests and acknowledgements are fictional demonstration
   records; no real person is contacted or tracked.
 - The generative assistant is optional and may be wrong; every response carries
-  a disclaimer.
+  a disclaimer. With no provider configured, ATLAS explicitly runs an offline
+  knowledge mode and never presents it as a language-model answer.
+- Assistant rate limits are per user; the daily counter is persisted, the minute
+  window is in-process (single-worker demo server).
+- No live IMD/NDMA/CAP warning feed is connected to the assistant; alert content
+  it can see is labelled demonstration data.
 
 **In an emergency, call 112 or your local emergency number. Follow IMD, NDMA,
 CWC and district administration guidance.**

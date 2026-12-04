@@ -77,7 +77,7 @@ function Loading() {
 }
 
 export default function Dashboard() {
-  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection } = useData()
+  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection, error } = useData()
   const { location, setLocation } = useLocation()
   const { openPanel } = useChat()
   const { user } = useAuth()
@@ -121,10 +121,30 @@ export default function Dashboard() {
   const ConditionIcon = CONDITION_ICON[c.condition] || CloudSun
   const hourly = weather.hourly || []
   const daily = weather.daily || []
-  const rain24 = hourly.slice(0, 24).reduce((a, h) => a + (h.rainfallMm || 0), 0)
-  const rain48 = hourly.reduce((a, h) => a + (h.rainfallMm || 0), 0)
+  const isLive = meta.dataMode === 'live' && !meta.isSynthetic
+  const currentTag = isLive ? 'live-current' : 'synthetic-observation'
+  const forecastTag = isLive ? 'forecast' : 'synthetic-forecast'
+  const lastUpdated = meta.fetchedAt || meta.observedAt
+  const sumRain = (rows) => {
+    const values = (rows || [])
+      .map((row) => row.rainfallMm)
+      .filter((value) => value != null && Number.isFinite(Number(value)))
+    return values.length ? values.reduce((total, value) => total + Number(value), 0) : null
+  }
+  const rain24 = sumRain(hourly.slice(0, 24))
+  const rain48 = sumRain(hourly)
+  const rain7d = sumRain(daily)
+  const peakRain = hourly.slice(0, 24).reduce((best, h) => {
+    if (h.rainfallMm == null) return best
+    return best == null ? Number(h.rainfallMm) : Math.max(best, Number(h.rainfallMm))
+  }, null)
+  const fmtTemp = (value) => (value == null ? '—' : Math.round(value))
+  const fmtRain = (value) => (value == null ? '—' : Number(value).toFixed(1))
   const topAlerts = alerts.slice(0, 3)
   const usingDevice = location?.source === 'device'
+  const forecastDescription = isLive
+    ? 'Open-Meteo model forecast steps. Current conditions are model-based, not station observations.'
+    : 'First two hourly steps are labelled as demonstration observations; the remainder are synthetic forecast steps.'
 
   return (
     <div>
@@ -161,6 +181,23 @@ export default function Dashboard() {
         }
       />
 
+      {error?.message && (
+        <div className="mb-3">
+          <InfoNote variant="warning" title={isLive ? 'Weather source notice' : 'Demonstration weather'}>
+            {error.message}
+            {meta.attribution && (
+              <>
+                {' '}
+                <a href={meta.attributionUrl || 'https://open-meteo.com/'} target="_blank" rel="noreferrer" className="text-atlas-cyan hover:underline">
+                  {meta.attribution}
+                </a>
+                .
+              </>
+            )}
+          </InfoNote>
+        </div>
+      )}
+
       <div className="grid gap-3 xl:grid-cols-12">
         {/* Current conditions */}
         <Panel className="xl:col-span-7">
@@ -170,14 +207,14 @@ export default function Dashboard() {
               <div>
                 <div className="flex items-center gap-2">
                   <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-atlas-muted">Current conditions</p>
-                  <DataTag kind={meta.isSynthetic ? 'synthetic-observation' : 'observation'} />
+                  <DataTag kind={currentTag} />
                 </div>
                 <div className="mt-2 flex items-end gap-3">
-                  <span className="num text-[56px] font-semibold leading-none tracking-tight text-white">{c.tempC}</span>
+                  <span className="num text-[56px] font-semibold leading-none tracking-tight text-white">{c.tempC ?? '—'}</span>
                   <div className="mb-2">
                     <span className="text-sm font-medium text-atlas-muted">°C</span>
                     <p className="mt-1 flex items-center gap-1 text-[10.5px] text-atlas-muted">
-                      <Thermometer size={11} /> feels {c.feelsLikeC}°C
+                      <Thermometer size={11} /> feels {c.feelsLikeC ?? '—'}°C
                     </p>
                   </div>
                 </div>
@@ -185,7 +222,7 @@ export default function Dashboard() {
                   <ConditionIcon size={17} className="text-atlas-cyan" />
                   <p className="text-[12px] font-medium text-slate-200">{c.condition}</p>
                   <span className="text-atlas-faint">·</span>
-                  <p className="text-[10px] text-atlas-faint">{meta.observationType || 'Synthetic demonstration observation'}</p>
+                  <p className="text-[10px] text-atlas-faint">{meta.observationType || (isLive ? 'Provider model current conditions' : 'Synthetic demonstration observation')}</p>
                 </div>
               </div>
               <div className="flex flex-col items-end gap-2">
@@ -194,21 +231,27 @@ export default function Dashboard() {
             </div>
 
             <div className="relative mt-4 grid grid-cols-2 gap-2 border-t border-white/[0.06] pt-3 sm:grid-cols-4">
-              <TinyStat label="Rain now" value={c.rainfallMm} unit="mm/h" />
-              <TinyStat label="Humidity" value={c.humidityPct} unit="%" />
-              <TinyStat label="Pressure" value={c.pressureHpa} unit="hPa" />
-              <TinyStat label="Visibility" value={c.visibilityKm} unit="km" />
-              <TinyStat label="Cloud cover" value={c.cloudCoverPct} unit="%" />
-              <TinyStat label="Precip. chance" value={c.precipProbPct} unit="%" />
+              <TinyStat label="Rain now" value={c.rainfallMm ?? '—'} unit="mm/h" />
+              <TinyStat label="Humidity" value={c.humidityPct ?? '—'} unit="%" />
+              <TinyStat label="Pressure" value={c.pressureHpa ?? '—'} unit="hPa" />
+              <TinyStat label="Visibility" value={c.visibilityKm ?? '—'} unit="km" />
+              <TinyStat label="Cloud cover" value={c.cloudCoverPct ?? '—'} unit="%" />
+              <TinyStat label="Precip. chance" value={c.precipProbPct ?? '—'} unit="%" />
               <TinyStat label="UV index" value={c.uvIndex ?? '—'} />
-              <TinyStat label="CAPE (est.)" value={Math.round(c.capeJkg)} unit="J/kg" tone="amber" />
+              <TinyStat label="CAPE (est.)" value={c.capeJkg == null ? '—' : Math.round(c.capeJkg)} unit="J/kg" tone="amber" />
             </div>
 
             <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-white/[0.06] pt-2.5 text-[9px] text-atlas-faint">
-              <span>Updated {relativeTime(meta.observedAt)}</span>
-              <span className="mono">{fmtDateTime(meta.observedAt)}</span>
+              <span>Last successful update {relativeTime(lastUpdated)}</span>
+              <span className="mono">{fmtDateTime(lastUpdated)}</span>
               <span>{meta.source?.name || 'ATLAS synthetic generator'}</span>
-              {settings.showDataTimestamps && <span>Generated {fmtTime(meta.generatedAt)}</span>}
+              {meta.cache?.hit && <span>Cached {meta.cache.ageSeconds ?? 0}s</span>}
+              {settings.showDataTimestamps && meta.generatedAt && <span>Requested {fmtTime(meta.generatedAt)}</span>}
+              {meta.attribution && (
+                <a href={meta.attributionUrl || 'https://open-meteo.com/'} target="_blank" rel="noreferrer" className="text-atlas-cyan hover:underline">
+                  {meta.attribution}
+                </a>
+              )}
             </div>
           </div>
         </Panel>
@@ -268,9 +311,9 @@ export default function Dashboard() {
 
         {/* KPI row */}
         <div className="grid gap-3 sm:grid-cols-2 xl:col-span-12 xl:grid-cols-4">
-          <KpiTile label="Rain next 24h" value={rain24.toFixed(1)} unit="mm" icon={Droplets} tone="blue" sub="Sum of 24 hourly steps" tag={<DataTag kind="synthetic-forecast" />} />
-          <KpiTile label="Rain next 48h" value={rain48.toFixed(1)} unit="mm" icon={Waves} tone="violet" sub={`7-day total ${daily.reduce((a, d) => a + (d.rainfallMm || 0), 0).toFixed(0)} mm`} tag={<DataTag kind="synthetic-forecast" />} />
-          <KpiTile label="Wind / gusts" value={c.windKph} unit="km/h" icon={Wind} tone="cyan" sub={`Gusts to ${c.gustKph} km/h · ${c.windDirCompass}`} tag={<DataTag kind={meta.isSynthetic ? 'synthetic-observation' : 'observation'} />} />
+          <KpiTile label="Rain next 24h" value={rain24 == null ? '—' : rain24.toFixed(1)} unit="mm" icon={Droplets} tone="blue" sub="Sum of 24 hourly steps" tag={<DataTag kind={forecastTag} />} />
+          <KpiTile label="Rain next 48h" value={rain48 == null ? '—' : rain48.toFixed(1)} unit="mm" icon={Waves} tone="violet" sub={`7-day total ${rain7d == null ? '—' : rain7d.toFixed(0)} mm`} tag={<DataTag kind={forecastTag} />} />
+          <KpiTile label="Wind / gusts" value={c.windKph ?? '—'} unit="km/h" icon={Wind} tone="cyan" sub={`Gusts to ${c.gustKph ?? '—'} km/h · ${c.windDirCompass ?? '—'}`} tag={<DataTag kind={currentTag} />} />
           <KpiTile
             label="Active sample bulletins"
             value={alerts.filter((a) => a.severity === 'red' || a.severity === 'orange').length}
@@ -288,15 +331,15 @@ export default function Dashboard() {
             title="48-hour outlook"
             eyebrow="Hourly temperature and rainfall"
             icon={CloudSun}
-            tag={<DataTag kind="synthetic-forecast" />}
-            description="First two hourly steps are labelled as demonstration observations; the remainder are synthetic forecast steps."
+            tag={<DataTag kind={forecastTag} />}
+            description={forecastDescription}
             actions={<Link to="/app/forecasts" className="text-[9.5px] text-atlas-muted hover:text-atlas-cyan">Detailed forecast →</Link>}
           />
           <div className="p-3 pt-2">
             <WeatherTrendChart hourly={hourly} mode="combined" height={212} />
             <div className="mt-1 flex items-center justify-between text-[9px] text-atlas-faint">
-              <span>Time in IST · synthetic values</span>
-              <span>Peak rain hour {Math.max(...hourly.slice(0, 24).map((h) => h.rainfallMm || 0)).toFixed(1)} mm</span>
+              <span>Time in IST · {isLive ? 'Open-Meteo model forecast' : 'synthetic values'}</span>
+              <span>Peak rain hour {peakRain == null ? '—' : peakRain.toFixed(1)} mm</span>
             </div>
           </div>
         </Panel>
@@ -327,15 +370,15 @@ export default function Dashboard() {
 
         {/* 7-day */}
         <Panel className="xl:col-span-7">
-          <PanelHeader title="Seven-day outlook" eyebrow="Daily range and rainfall" icon={CloudSun} tag={<DataTag kind="synthetic-forecast" />} description="Minimum and maximum synthetic temperatures with daily rainfall." />
+          <PanelHeader title="Seven-day outlook" eyebrow="Daily range and rainfall" icon={CloudSun} tag={<DataTag kind={forecastTag} />} description={isLive ? 'Open-Meteo daily minimum and maximum temperatures with precipitation totals.' : 'Minimum and maximum synthetic temperatures with daily rainfall.'} />
           <div className="p-3">
             <ForecastWeekChart daily={daily} height={196} />
             <div className="mt-2 grid grid-cols-7 gap-1">
               {daily.map((d, i) => (
                 <div key={d.date} className={`rounded-md border px-1 py-1.5 text-center ${i === 0 ? 'border-atlas-cyan/25 bg-atlas-cyan/[0.05]' : 'border-white/[0.055] bg-white/[0.02]'}`}>
                   <p className="text-[8px] uppercase tracking-[0.08em] text-atlas-faint">{i === 0 ? 'Today' : fmtShortDay(d.date).split(',')[0]}</p>
-                  <p className="num mt-0.5 text-[10px] text-slate-200">{Math.round(d.maxC)}°<span className="text-atlas-faint">/{Math.round(d.minC)}°</span></p>
-                  <p className="mono mt-0.5 text-[8px] text-atlas-blue">{d.rainfallMm.toFixed(1)}</p>
+                  <p className="num mt-0.5 text-[10px] text-slate-200">{fmtTemp(d.maxC)}°<span className="text-atlas-faint">/{fmtTemp(d.minC)}°</span></p>
+                  <p className="mono mt-0.5 text-[8px] text-atlas-blue">{fmtRain(d.rainfallMm)}</p>
                 </div>
               ))}
             </div>
@@ -436,7 +479,7 @@ export default function Dashboard() {
 
       <div className="mt-3">
         <InfoNote variant="warning" title="How to read this screen">
-          Weather values here are generated demonstration samples unless the header says “Live provider”. The hazard index is a rule-based composite that renormalises over available inputs; coverage below 100% means some factors are missing. Neither is an official observation, forecast or warning. Follow IMD, NDMA, CWC and district authorities for real decisions.
+          Current conditions and forecasts come from Open-Meteo when the header says “Live provider”; Open-Meteo current conditions are model-based, not station observations. Otherwise the values are synthetic demonstration samples. The hazard index is a rule-based composite that renormalises over available inputs; coverage below 100% means some factors are missing. Neither is an official observation, forecast or warning. Follow IMD, NDMA, CWC and district authorities for real decisions.
         </InfoNote>
       </div>
     </div>

@@ -2,7 +2,10 @@ import { cn, windBand } from '../../lib/utils'
 
 /** Static compass with a directional needle and textual wind information. */
 export function WindCompass({ degrees = 0, speed = 0, gust = 0, size = 128, className }) {
-  const band = windBand(speed)
+  const hasDirection = degrees != null
+  const hasSpeed = speed != null
+  const safeDegrees = hasDirection ? Number(degrees) : 0
+  const band = windBand(hasSpeed ? speed : null)
   const labels = [
     { label: 'N', x: 50, y: 8 },
     { label: 'E', x: 92, y: 52 },
@@ -11,7 +14,7 @@ export function WindCompass({ degrees = 0, speed = 0, gust = 0, size = 128, clas
   ]
   return (
     <div className={cn('flex items-center gap-4', className)}>
-      <svg width={size} height={size} viewBox="0 0 100 100" role="img" aria-label={`Wind from ${degrees} degrees at ${speed} km/h`}>
+      <svg width={size} height={size} viewBox="0 0 100 100" role="img" aria-label={hasSpeed ? `Wind from ${hasDirection ? `${safeDegrees} degrees` : 'an unknown direction'} at ${speed} km/h` : 'Wind data unavailable'}>
         <defs>
           <radialGradient id="compass-glow" cx="50%" cy="50%" r="50%">
             <stop offset="0%" stopColor="#2DD4E8" stopOpacity="0.13" />
@@ -41,7 +44,7 @@ export function WindCompass({ degrees = 0, speed = 0, gust = 0, size = 128, clas
             {l.label}
           </text>
         ))}
-        <g transform={`rotate(${degrees} 50 50)`}>
+        <g transform={`rotate(${safeDegrees} 50 50)`}>
           <path d="M50 19 L54.5 50 L50 46.5 L45.5 50 Z" fill="#2DD4E8" />
           <path d="M50 81 L53 50 L50 52.5 L47 50 Z" fill="rgba(148,178,220,0.3)" />
         </g>
@@ -49,14 +52,14 @@ export function WindCompass({ degrees = 0, speed = 0, gust = 0, size = 128, clas
       </svg>
       <div className="min-w-0">
         <p className="num text-lg font-semibold text-white">
-          {speed}
+          {hasSpeed ? speed : '—'}
           <span className="ml-1 text-[10px] font-normal text-atlas-muted">km/h</span>
         </p>
         <p className="mt-0.5 text-[10px] text-atlas-muted">
-          From {degrees}° · {band.label}
+          {hasDirection ? `From ${safeDegrees}°` : 'Direction unavailable'} · {band.label}
         </p>
         <p className="mt-1 text-[9.5px] leading-relaxed text-atlas-faint">{band.description}</p>
-        {gust > 0 && <p className="mono mt-1 text-[9.5px] text-atlas-amber">Gusts {gust} km/h</p>}
+        {gust != null && gust > 0 && <p className="mono mt-1 text-[9.5px] text-atlas-amber">Gusts {gust} km/h</p>}
       </div>
     </div>
   )

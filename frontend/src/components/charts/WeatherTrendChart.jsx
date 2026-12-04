@@ -15,7 +15,7 @@ import { fmtDate, fmtHour } from '../../lib/utils'
 
 const UNITS = { temp: '°C', feels: '°C', rain: 'mm', precip: '%', wind: 'km/h', gust: 'km/h', humidity: '%', pressure: 'hPa', cloud: '%' }
 
-export function WeatherTrendChart({ hourly = [], mode = 'combined', height = 200, hours = 24 }) {
+export function WeatherTrendChart({ hourly = [], mode = 'combined', height = 200, hours = 48 }) {
   const data = hourly.slice(0, hours).map((h) => ({
     time: fmtHour(h.time),
     temp: h.tempC,
@@ -26,6 +26,7 @@ export function WeatherTrendChart({ hourly = [], mode = 'combined', height = 200
     gust: h.gustKph,
     humidity: h.humidityPct,
     pressure: h.pressureHpa,
+    cloud: h.cloudCoverPct,
   }))
 
   if (!data.length) return <div className="py-12 text-center text-xs text-atlas-faint">No hourly data available.</div>

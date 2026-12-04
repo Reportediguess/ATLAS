@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
-import { MapContainer, TileLayer, Circle, CircleMarker, Marker, Tooltip, Polygon, ZoomControl, useMap, useMapEvents } from 'react-leaflet'
+import { MapContainer, Circle, CircleMarker, Marker, Tooltip, Polygon, ZoomControl, useMap, useMapEvents } from 'react-leaflet'
+import { Loader2, RotateCw, TriangleAlert } from 'lucide-react'
 import { buildFieldCells, buildWindArrows, fieldValue, INDIA_BOUNDS, layerSummary, MAP_LAYER_MAP } from './field'
 import { eventIcon, locationIcon, riskZoneIcon, volunteerIcon, windArrowIcon, cityDotIcon } from './markers'
 import { LayerControl } from './LayerControl'
+import { BaseTileLayer } from './BaseTileLayer'
 import { MapLegend, RiskLegend } from './MapLegend'
+import { resolveBaseMapId } from '../../lib/mapConfig'
 import { TONE_CLASSES } from '../../data/hazards'
 import { cn, fmtDate } from '../../lib/utils'
 import { LOCATION_CATALOGUE } from '../../data/locations'
@@ -72,6 +75,14 @@ export function AtlasMap({
   const [layer, setLayer] = useState(activeLayer)
   useEffect(() => setLayer(activeLayer), [activeLayer])
 
+  const [retryToken, setRetryToken] = useState(0)
+  const [baseStatus, setBaseStatus] = useState(() => ({
+    loading: true,
+    providerId: resolveBaseMapId(),
+    notice: null,
+    canRetry: false,
+  }))
+
   const cells = useMemo(() => buildFieldCells(layer, new Date(), layer === 'clouds' ? 1.9 : 1.7), [layer])
   const arrows = useMemo(() => (layer === 'wind' ? buildWindArrows(new Date(), 3.4) : []), [layer])
   const meta = MAP_LAYER_MAP[layer] || MAP_LAYER_MAP.temperature
@@ -98,17 +109,14 @@ export function AtlasMap({
         scrollWheelZoom={scrollWheelZoom}
         dragging={interactive}
         style={{ height: '100%', width: '100%' }}
-        maxBounds={[[2.5, 63], [40, 102]]}
+        // Wide enough that every Indian location can be centred at minZoom 4;
+        // a tighter box clamped southern cities (e.g. Chennai, Kochi) to ~14.6°N.
+        maxBounds={[[-25, 20], [65, 145]]}
         maxBoundsViscosity={0.8}
         attributionControl
         className={cn(onMapClick && 'cursor-crosshair')}
       >
-        <TileLayer
-          url="https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions" target="_blank" rel="noreferrer">CARTO</a>'
-          subdomains="abcd"
-          maxZoom={19}
-        />
+        <BaseTileLayer retryToken={retryToken} onStatus={setBaseStatus} />
         <ZoomControl position="topright" />
         <AutoResize />
         <MapClickCatcher onMapClick={onMapClick} enabled={Boolean(onMapClick)} />
@@ -239,6 +247,37 @@ export function AtlasMap({
           </Marker>
         )}
       </MapContainer>
+
+      {/* Base-map loading / error / retry state. Kept off the map chrome so the
+          existing layout and controls are unchanged. */}
+      {(baseStatus.loading || baseStatus.notice) && (
+        <div className="pointer-events-none absolute inset-x-3 bottom-24 z-[520] flex justify-center sm:inset-x-0 sm:bottom-auto sm:top-3">
+          <div
+            role="status"
+            className={cn(
+              'pointer-events-auto flex max-w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-[9.5px] leading-tight shadow-lg backdrop-blur-md',
+              baseStatus.notice
+                ? 'border-atlas-amber/30 bg-[#1b1204]/95 text-atlas-amber'
+                : 'border-white/[0.1] bg-[#071322]/92 text-atlas-muted',
+            )}
+          >
+            {baseStatus.loading ? (
+              <Loader2 size={11} className="shrink-0 animate-spin" />
+            ) : (
+              <TriangleAlert size={11} className="shrink-0" />
+            )}
+            <span className="min-w-0">{baseStatus.notice || 'Loading base map…'}</span>
+            {baseStatus.canRetry && !baseStatus.loading && (
+              <button
+                onClick={() => setRetryToken((n) => n + 1)}
+                className="ml-1 flex shrink-0 items-center gap-1 rounded border border-white/15 px-1.5 py-0.5 text-[9px] text-slate-200 hover:border-atlas-cyan/40 hover:text-atlas-cyan"
+              >
+                <RotateCw size={9} /> Retry
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {showLayerControl && (
         <LayerControl activeLayer={layer} onChangeLayer={changeLayer} overlays={overlays} onToggleOverlay={onToggleOverlay} compact={false} />

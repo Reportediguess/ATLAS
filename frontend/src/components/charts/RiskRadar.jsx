@@ -38,7 +38,6 @@ const SHORT = {
   '7-day rainfall deficit': 'Dry week',
   'Soil dryness proxy': 'Dry soil',
   'Fuel moisture / load': 'Fuel',
-  '24-hour rainfall': 'Rain 24h',
 }
 
 export function RiskRadarChart({ factors = [], height = 220, hex = CHART.cyan }) {

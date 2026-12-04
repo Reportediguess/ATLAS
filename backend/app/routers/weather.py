@@ -16,6 +16,7 @@ async def weather(
     location_id: str = Query("custom", max_length=80),
     name: str = Query("Selected location", max_length=120),
     state: str = Query("", max_length=120),
+    refresh: bool = Query(False),
 ):
     if not name.strip():
         raise HTTPException(status_code=422, detail="A location name is required.")
@@ -25,4 +26,5 @@ async def weather(
         name=name.strip(),
         state=state.strip(),
         location_id=location_id.strip() or "custom",
+        refresh=refresh,
     )

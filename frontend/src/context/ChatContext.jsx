@@ -5,20 +5,57 @@ import { safeJsonParse } from '../lib/utils'
 import { useAuth } from './AuthContext'
 
 const ChatContext = createContext(null)
-const STORAGE_KEY = 'atlas.chat.v2'
+const STORAGE_KEY = 'atlas.chat.v3'
 const MAX_CONVERSATIONS = 8
+const MAX_MESSAGES = 60
+const MAX_HISTORY = 12
 
 function loadState() {
   const saved = safeJsonParse(localStorage.getItem(STORAGE_KEY), null)
+  const conversations = Array.isArray(saved?.conversations)
+    ? saved.conversations
+        .filter((c) => c && typeof c.id === 'string' && Array.isArray(c.messages))
+        .map((c) => ({ ...c, messages: c.messages.filter((m) => m && m.role && m.content !== undefined) }))
+    : []
   return {
-    conversations: saved?.conversations || [],
-    activeId: saved?.activeId || null,
+    conversations,
+    activeId: saved?.activeId && conversations.some((c) => c.id === saved.activeId) ? saved.activeId : null,
   }
 }
 
 function newConversation() {
   const now = new Date().toISOString()
-  return { id: `conv-${Date.now()}`, title: 'New conversation', createdAt: now, updatedAt: now, messages: [] }
+  return {
+    id: `conv-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: 'New conversation',
+    createdAt: now,
+    updatedAt: now,
+    messages: [],
+  }
+}
+
+function detectLanguage(text, requested) {
+  if (/[\u0900-\u097F]/.test(String(text || ''))) return 'hi'
+  return requested === 'hi' ? 'hi' : 'en'
+}
+
+/**
+ * Keep the newest turns that fit the backend's history budget. The backend
+ * also trims, but doing it here avoids a pointless 413 on a long conversation.
+ */
+function boundedHistory(messages, maxChars = 12000) {
+  const out = []
+  let total = 0
+  for (let index = messages.length - 1; index >= 0 && out.length < MAX_HISTORY; index -= 1) {
+    const message = messages[index]
+    if (!message || (message.role !== 'user' && message.role !== 'assistant')) continue
+    const content = String(message.content || '').slice(0, 2000)
+    if (!content) continue
+    if (total + content.length > maxChars) break
+    out.unshift({ role: message.role, content })
+    total += content.length
+  }
+  return out
 }
 
 function summarizeRisks(risks = []) {
@@ -38,8 +75,6 @@ function summarizeRisks(risks = []) {
         hazard: r.hazard,
         hazardLabel: r.hazardLabel,
         index: r.index,
-        // Keep both shapes: `level.label` for the assistant and a plain
-        // `levelLabel` string for display. Backend and local engine both handle either.
         level: { label: r.level?.label || r.levelLabel || '—' },
         levelLabel: r.level?.label || r.levelLabel || '—',
         coveragePct: r.coveragePct,
@@ -87,14 +122,62 @@ export function ChatProvider({ children }) {
   const [state, setState] = useState(loadState)
   const [panelOpen, setPanelOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1280 : true))
   const [pending, setPending] = useState(false)
+  const [streamingId, setStreamingId] = useState(null)
   const [error, setError] = useState(null)
   const [seed, setSeed] = useState(null)
   const [lastEngine, setLastEngine] = useState(null)
+  const [engineStatus, setEngineStatus] = useState(null)
+  const [online, setOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true))
   const pendingRef = useRef(false)
+  const abortRef = useRef(null)
+  const streamBufferRef = useRef('')
+  const lastRequestRef = useRef(null)
 
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    // Streaming updates state on every token; debounce the local write so the
+    // main thread is not serialising the whole conversation dozens of times.
+    const timer = setTimeout(() => {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    }, 350)
+    return () => clearTimeout(timer)
   }, [state])
+
+  useEffect(() => {
+    const onOnline = () => setOnline(true)
+    const onOffline = () => setOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
+    return () => {
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+    }
+  }, [])
+
+  const refreshStatus = useCallback(async () => {
+    try {
+      const status = await api.aiStatus()
+      setEngineStatus({ ...status, reachable: true })
+      return status
+    } catch {
+      setEngineStatus((previous) =>
+        previous || {
+          engine: 'offline-knowledge',
+          engineLabel: 'Offline knowledge mode (backend unreachable)',
+          isGenerative: false,
+          providerConfigured: false,
+          offlineMode: true,
+          reachable: false,
+          streaming: false,
+          tools: false,
+        },
+      )
+      return null
+    }
+  }, [])
+
+  useEffect(() => {
+    refreshStatus()
+  }, [refreshStatus, token])
 
   const active = useMemo(
     () => state.conversations.find((c) => c.id === state.activeId) || null,
@@ -102,7 +185,45 @@ export function ChatProvider({ children }) {
   )
   const messages = active?.messages || []
 
+  const patchAssistant = useCallback((conversationId, messageId, patch) => {
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversationId
+          ? {
+              ...c,
+              updatedAt: new Date().toISOString(),
+              messages: c.messages.map((m) => (m.id === messageId ? { ...m, ...patch } : m)),
+            }
+          : c,
+      ),
+    }))
+  }, [])
+
+  const finishPending = useCallback(() => {
+    pendingRef.current = false
+    setPending(false)
+    setStreamingId(null)
+    abortRef.current = null
+    streamBufferRef.current = ''
+  }, [])
+
+  const stop = useCallback(() => {
+    if (!pendingRef.current) return
+    abortRef.current?.abort()
+    const request = lastRequestRef.current
+    if (request?.assistantId) {
+      patchAssistant(request.conversationId, request.assistantId, {
+        content: streamBufferRef.current || 'Generation stopped before any text arrived.',
+        streaming: false,
+        stopped: true,
+      })
+    }
+    finishPending()
+  }, [finishPending, patchAssistant])
+
   const startNew = useCallback(() => {
+    if (pendingRef.current) stop()
     const conv = newConversation()
     setState((prev) => ({
       conversations: [conv, ...prev.conversations].slice(0, MAX_CONVERSATIONS),
@@ -111,24 +232,33 @@ export function ChatProvider({ children }) {
     setSeed(null)
     setError(null)
     return conv
-  }, [])
+  }, [stop])
 
-  const selectConversation = useCallback((id) => {
-    setState((prev) => ({ ...prev, activeId: id }))
-    setError(null)
-  }, [])
+  const selectConversation = useCallback(
+    (id) => {
+      if (pendingRef.current) stop()
+      setState((prev) => ({ ...prev, activeId: id }))
+      setError(null)
+    },
+    [stop],
+  )
 
-  const deleteConversation = useCallback((id) => {
-    setState((prev) => {
-      const conversations = prev.conversations.filter((c) => c.id !== id)
-      return { conversations, activeId: prev.activeId === id ? conversations[0]?.id || null : prev.activeId }
-    })
-  }, [])
+  const deleteConversation = useCallback(
+    (id) => {
+      if (pendingRef.current) stop()
+      setState((prev) => {
+        const conversations = prev.conversations.filter((c) => c.id !== id)
+        return { conversations, activeId: prev.activeId === id ? conversations[0]?.id || null : prev.activeId }
+      })
+    },
+    [stop],
+  )
 
   const clearAll = useCallback(() => {
+    if (pendingRef.current) stop()
     setState({ conversations: [], activeId: null })
     setError(null)
-  }, [])
+  }, [stop])
 
   const openPanel = useCallback((question = null) => {
     setPanelOpen(true)
@@ -138,108 +268,246 @@ export function ChatProvider({ children }) {
   const closePanel = useCallback(() => setPanelOpen(false), [])
   const togglePanel = useCallback(() => setPanelOpen((v) => !v), [])
 
+  const finalise = useCallback(
+    (conversationId, assistantId, data, { local = false } = {}) => {
+      const engine = data.engine || (local ? 'local-fallback' : 'offline-knowledge')
+      const assistantMessage = {
+        content: data.reply || data.content || '',
+        engine,
+        engineLabel: data.engineLabel || (local ? 'Local rule-based fallback' : 'Offline knowledge mode'),
+        isGenerative: Boolean(data.isGenerative),
+        suggestions: data.suggestions || [],
+        disclaimer: data.disclaimer,
+        usedFallback: Boolean(data.usedFallback || local),
+        sources: data.sources || [],
+        toolsUsed: data.toolsUsed || [],
+        notice: data.notice || null,
+        offline: data.offline ?? !data.isGenerative,
+        streaming: false,
+        error: null,
+      }
+      patchAssistant(conversationId, assistantId, assistantMessage)
+      setLastEngine({
+        engine,
+        engineLabel: assistantMessage.engineLabel,
+        isGenerative: assistantMessage.isGenerative,
+        model: data.model,
+      })
+    },
+    [patchAssistant],
+  )
+
   const send = useCallback(
-    async ({ message, language = 'en', context = {} }) => {
+    async ({ message, language = 'en', context = {}, skipUser = false, historyOverride = null }) => {
       const text = String(message || '').trim()
       if (!text || pendingRef.current) return
+
       pendingRef.current = true
       setPending(true)
       setError(null)
 
-      let conversationId = state.activeId
-      const userMessage = { id: `m-${Date.now()}-u`, role: 'user', content: text, at: new Date().toISOString(), language }
+      const effectiveLanguage = detectLanguage(text, language)
+      const current = state.conversations.find((c) => c.id === state.activeId)
+      const conversation = current || newConversation()
+      const conversationId = conversation.id
+      const now = new Date().toISOString()
+      const userMessage = {
+        id: `m-${Date.now()}-u`,
+        role: 'user',
+        content: text,
+        at: now,
+        language: effectiveLanguage,
+        // Keep the sanitised dashboard context with the turn so Regenerate
+        // still works after a reload. buildContext already removes precise
+        // coordinates and private fields.
+        context,
+      }
+      const assistantId = `m-${Date.now()}-a`
+
+      const history = boundedHistory(
+        historyOverride || (conversation.messages || []),
+      )
 
       setState((prev) => {
         let conversations = [...prev.conversations]
-        let id = prev.activeId
-        if (!id || !conversations.some((c) => c.id === id)) {
-          const conv = newConversation()
-          conversations = [conv, ...conversations]
-          id = conv.id
-          conversationId = id
+        if (!conversations.some((c) => c.id === conversationId)) {
+          conversations = [{ ...conversation, messages: [] }, ...conversations].slice(0, MAX_CONVERSATIONS)
         }
-        conversations = conversations.map((c) =>
-          c.id === id
-            ? {
-                ...c,
-                title: c.messages.length === 0 ? text.slice(0, 46) : c.title,
-                updatedAt: userMessage.at,
-                messages: [...c.messages, userMessage],
-              }
-            : c,
-        )
-        return { conversations, activeId: id }
+        conversations = conversations.map((c) => {
+          if (c.id !== conversationId) return c
+          const nextMessages = skipUser ? [...c.messages] : [...c.messages, userMessage]
+          nextMessages.push({
+            id: assistantId,
+            role: 'assistant',
+            content: '',
+            at: new Date().toISOString(),
+            engine: engineStatus?.engine,
+            engineLabel: engineStatus?.engineLabel,
+            isGenerative: Boolean(engineStatus?.isGenerative),
+            suggestions: [],
+            streaming: true,
+          })
+          return {
+            ...c,
+            title: c.messages.length === 0 && !skipUser ? text.slice(0, 46) : c.title,
+            updatedAt: now,
+            messages: nextMessages.slice(-MAX_MESSAGES),
+          }
+        })
+        return { conversations, activeId: conversationId }
       })
 
-      let result
+      setStreamingId(assistantId)
+      streamBufferRef.current = ''
+      lastRequestRef.current = { message: text, language: effectiveLanguage, context, conversationId, assistantId }
+
+      const controller = new AbortController()
+      abortRef.current = controller
+      let accumulated = ''
+      let meta = {}
+      let donePayload = null
+      const tools = []
+
+      const payload = {
+        message: text,
+        language: effectiveLanguage,
+        context,
+        history,
+        conversationId,
+      }
+
       try {
-        const data = await api.chat(
-          {
-            message: text,
-            language,
-            context: {
-              location: {
-                name: context.location?.name,
-                district: context.location?.district,
-                state: context.location?.state,
-                // Deliberately no precise coordinates are sent to the AI service.
-              },
-              weather: context.weather,
-              risks: context.risks,
-              alerts: (context.alerts || []).map((a) => ({
-                title: a.title,
-                hazard: a.hazard,
-                severity: a.severity,
-                region: a.region,
-                issuedAt: a.issuedAt,
-                isDemo: a.isDemo,
-              })),
-              dataMode: context.dataMode,
-            },
-          },
+        await api.chatStream(payload, {
           token,
-        )
-        result = {
-          reply: data.reply,
-          engine: data.engine || 'rule-based',
-          engineLabel: data.engineLabel || 'Rule-based assistant',
-          isGenerative: Boolean(data.isGenerative),
-          suggestions: data.suggestions || [],
-          disclaimer: data.disclaimer,
+          signal: controller.signal,
+          onEvent: (type, data) => {
+            if (type === 'meta') {
+              meta = { ...meta, ...data }
+              patchAssistant(conversationId, assistantId, {
+                engine: data.engine,
+                engineLabel: data.engineLabel,
+                isGenerative: Boolean(data.isGenerative),
+                sources: data.sources || [],
+                notice: data.notice || null,
+                offline: data.offline ?? !data.isGenerative,
+              })
+            } else if (type === 'delta') {
+              accumulated += data.text || ''
+              streamBufferRef.current = accumulated
+              patchAssistant(conversationId, assistantId, { content: accumulated, streaming: true })
+            } else if (type === 'tool') {
+              if (data.status === 'done' && data.summary) {
+                tools.push(data.summary)
+                patchAssistant(conversationId, assistantId, { toolsUsed: [...tools] })
+              }
+            } else if (type === 'error') {
+              setError({ message: data.message || 'The assistant stream stopped.', canRetry: true })
+            } else if (type === 'done') {
+              donePayload = data
+              if (!accumulated && data.reply) {
+                accumulated = data.reply
+                streamBufferRef.current = accumulated
+              }
+            }
+          },
+        })
+      } catch (err) {
+        if (controller.signal.aborted || err?.name === 'AbortError') {
+          finishPending()
+          return
         }
-      } catch {
-        const local = localAssistantReply({ message: text, language, context })
-        result = { ...local, usedFallback: true }
+        // Streaming failed. Try the non-streaming endpoint, then the local engine.
+        try {
+          const data = await api.chat(payload, token)
+          donePayload = data
+          accumulated = data.reply || accumulated
+        } catch (fallbackError) {
+          if (controller.signal.aborted) {
+            finishPending()
+            return
+          }
+          const local = localAssistantReply({ message: text, language: effectiveLanguage, context })
+          finalise(conversationId, assistantId, { ...local, reply: local.reply }, { local: true })
+          setError({
+            message:
+              fallbackError?.message ||
+              'The assistant backend is unreachable. A local rule-based answer was used instead.',
+            canRetry: true,
+          })
+          finishPending()
+          return
+        }
       }
 
-      const assistantMessage = {
-        id: `m-${Date.now()}-a`,
-        role: 'assistant',
-        content: result.reply,
-        at: new Date().toISOString(),
-        engine: result.engine,
-        engineLabel: result.engineLabel,
-        isGenerative: result.isGenerative,
-        suggestions: result.suggestions,
-        disclaimer: result.disclaimer,
-        usedFallback: result.usedFallback || false,
+      if (controller.signal.aborted) {
+        finishPending()
+        return
       }
 
-      setLastEngine({ engine: result.engine, engineLabel: result.engineLabel, isGenerative: result.isGenerative })
-      setState((prev) => {
-        const id = conversationId || prev.activeId
-        const conversations = prev.conversations.map((c) =>
-          c.id === id
-            ? { ...c, updatedAt: assistantMessage.at, messages: [...c.messages, assistantMessage].slice(-40) }
-            : c,
-        )
-        return { conversations, activeId: id }
-      })
-      pendingRef.current = false
-      setPending(false)
+      if (donePayload) {
+        finalise(conversationId, assistantId, donePayload)
+      } else if (accumulated) {
+        finalise(conversationId, assistantId, { ...meta, reply: accumulated })
+      } else {
+        // The stream closed without a usable answer. Be honest rather than blank.
+        setError({ message: 'The assistant did not return an answer. Please retry.', canRetry: true })
+        patchAssistant(conversationId, assistantId, {
+          content: 'The assistant did not return an answer. Please retry.',
+          streaming: false,
+          error: true,
+        })
+      }
+      finishPending()
     },
-    [state.activeId, token],
+    [state.activeId, state.conversations, token, engineStatus, patchAssistant, finalise, finishPending],
   )
+
+  const regenerate = useCallback(() => {
+    if (pendingRef.current) return
+    const conversation = state.conversations.find((c) => c.id === state.activeId)
+    if (!conversation) return
+    const messages = conversation.messages || []
+    let lastAssistant = -1
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      if (messages[index].role === 'assistant') {
+        lastAssistant = index
+        break
+      }
+    }
+    if (lastAssistant < 0) return
+    const userMessage = [...messages.slice(0, lastAssistant)].reverse().find((m) => m.role === 'user')
+    if (!userMessage) return
+
+    const remaining = messages.filter((_, index) => index !== lastAssistant)
+    // The backend appends the current user message itself, so history must end
+    // just before it. Otherwise a regenerated answer sees the question twice.
+    const userIndex = remaining.lastIndexOf(userMessage)
+    const history = remaining
+      .filter((_, index) => index !== userIndex)
+      .filter((m) => m.content && (m.role === 'user' || m.role === 'assistant'))
+      .slice(-MAX_HISTORY)
+      .map((m) => ({ role: m.role, content: String(m.content).slice(0, 2000) }))
+
+    setState((prev) => ({
+      ...prev,
+      conversations: prev.conversations.map((c) =>
+        c.id === conversation.id ? { ...c, messages: remaining, updatedAt: new Date().toISOString() } : c,
+      ),
+    }))
+    setError(null)
+    send({
+      message: userMessage.content,
+      language: userMessage.language || 'en',
+      context: userMessage.context || lastRequestRef.current?.context || {},
+      skipUser: true,
+      historyOverride: history,
+    })
+  }, [state.activeId, state.conversations, send])
+
+  const retry = useCallback(() => {
+    setError(null)
+    regenerate()
+  }, [regenerate])
 
   const value = useMemo(
     () => ({
@@ -249,9 +517,12 @@ export function ChatProvider({ children }) {
       messages,
       panelOpen,
       pending,
+      streamingId,
       error,
       seed,
       lastEngine,
+      engineStatus,
+      online,
       openPanel,
       closePanel,
       togglePanel,
@@ -260,16 +531,56 @@ export function ChatProvider({ children }) {
       deleteConversation,
       clearAll,
       send,
+      stop,
+      regenerate,
+      retry,
+      refreshStatus,
       setSeed,
       buildContext: (location, weather, risks, alerts) => ({
-        location,
+        location: {
+          name: location?.name,
+          district: location?.district,
+          state: location?.state,
+          // Deliberately no precise coordinates.
+        },
         weather: summarizeWeather(weather),
         risks: summarizeRisks(risks),
-        alerts,
+        alerts: (alerts || []).map((a) => ({
+          title: a.title,
+          hazard: a.hazard,
+          severity: a.severity,
+          region: a.region,
+          issuedAt: a.issuedAt,
+          isDemo: a.isDemo,
+        })),
         dataMode: weather?.meta?.dataMode || 'demo',
       }),
     }),
-    [state, active, messages, panelOpen, pending, error, seed, lastEngine, openPanel, closePanel, togglePanel, startNew, selectConversation, deleteConversation, clearAll, send],
+    [
+      state,
+      active,
+      messages,
+      panelOpen,
+      pending,
+      streamingId,
+      error,
+      seed,
+      lastEngine,
+      engineStatus,
+      online,
+      openPanel,
+      closePanel,
+      togglePanel,
+      startNew,
+      selectConversation,
+      deleteConversation,
+      clearAll,
+      send,
+      stop,
+      regenerate,
+      retry,
+      refreshStatus,
+    ],
   )
 
   return <ChatContext.Provider value={value}>{children}</ChatContext.Provider>

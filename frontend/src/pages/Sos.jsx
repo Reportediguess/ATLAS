@@ -37,7 +37,6 @@ import { HazardIcon } from '../components/ui/HazardIcon'
 import { useSos } from '../context/SosContext'
 import { useAuth } from '../context/AuthContext'
 import { useLocation } from '../context/LocationContext'
-import { useData } from '../context/DataContext'
 import { useToast } from '../context/ToastContext'
 import { EMERGENCY_GUIDES, EMERGENCY_LIMITS, LOCAL_EMERGENCY_CONTACTS, SOS_STATUS } from '../data/guides'
 import { cn, fmtDateTime, formatCoords, relativeTime } from '../lib/utils'
@@ -48,19 +47,23 @@ const STATUS_TONE = {
   sending: 'cyan',
   sent: 'green',
   acknowledged: 'cyan',
+  accepted: 'cyan',
+  en_route: 'blue',
+  on_scene: 'blue',
+  completed: 'green',
   failed: 'red',
   cancelled: 'muted',
   draft: 'muted',
 }
 
 const HAZARD_OPTIONS = [
+  { value: 'General', label: 'General emergency', icon: 'LifeBuoy' },
   { value: 'Flood', label: 'Flood / water rising', icon: 'Waves' },
+  { value: 'Earthquake', label: 'Earthquake / structural collapse', icon: 'Activity' },
+  { value: 'Fire', label: 'Fire', icon: 'Flame' },
   { value: 'Cyclone', label: 'Cyclone / severe wind', icon: 'Tornado' },
   { value: 'Landslide', label: 'Landslide / debris flow', icon: 'Mountain' },
-  { value: 'Heatwave', label: 'Heat emergency', icon: 'ThermometerSun' },
-  { value: 'Thunderstorm', label: 'Thunderstorm / lightning', icon: 'CloudLightning' },
   { value: 'Medical', label: 'Medical emergency', icon: 'HeartPulse' },
-  { value: 'Fire', label: 'Fire', icon: 'Flame' },
   { value: 'Other', label: 'Other / not sure', icon: 'LifeBuoy' },
 ]
 
@@ -79,13 +82,12 @@ function GuideIcon({ name, ...props }) {
 
 export default function Sos() {
   const { user, token } = useAuth()
-  const { queue, pendingCount, acknowledgedCount, profile, online, syncing, storageError, createSos, retry, cancel, remove, saveProfile, flush } = useSos()
-  const { location, lastKnown, privacy, requestDeviceLocation } = useLocation()
-  const { topRisk } = useData()
+  const { queue, pendingCount, acknowledgedCount, profile, online, syncing, storageError, nextRetryAt, lastSyncAt, createSos, retry, cancel, remove, saveProfile, flush } = useSos()
+  const { location, lastKnown, requestDeviceLocation } = useLocation()
   const { push } = useToast()
 
   const [form, setForm] = useState({
-    hazardType: topRisk?.hazard === 'flood' ? 'Flood' : 'Flood',
+    hazardType: 'General',
     severity: 'high',
     people: 1,
     need: '',
@@ -103,12 +105,19 @@ export default function Sos() {
   const [profileDraft, setProfileDraft] = useState(profile || EMPTY_PROFILE)
   const [guideId, setGuideId] = useState('general')
   const [locating, setLocating] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
+  const [reviewPayload, setReviewPayload] = useState(null)
 
   const selectedGuide = useMemo(() => EMERGENCY_GUIDES.find((g) => g.id === guideId) || EMERGENCY_GUIDES[0], [guideId])
   const isLocalOnly = Boolean(user?.localOnly) || !token
   const effectiveLocation = form.useDevice && lastKnown ? { ...lastKnown, name: 'Device location', state: 'Last known fix' } : location
 
   const set = (key, value) => setForm((prev) => ({ ...prev, [key]: value }))
+
+  const focusSosForm = () => {
+    document.getElementById('sos-form')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    window.setTimeout(() => document.getElementById('need')?.focus(), 320)
+  }
 
   const useDeviceLocation = async () => {
     setLocating(true)
@@ -123,8 +132,8 @@ export default function Sos() {
     }
   }
 
-  const submit = async (e) => {
-    e.preventDefault()
+  const openReview = (e) => {
+    e?.preventDefault()
     if (!form.need.trim()) {
       push({ title: 'Describe what you need', message: 'A short description helps a volunteer understand the request.', type: 'error' })
       return
@@ -133,24 +142,33 @@ export default function Sos() {
       push({ title: 'Please acknowledge the demonstration notice', message: 'This build does not contact emergency services.', type: 'error' })
       return
     }
+    const payload = {
+      ...form,
+      people: Number(form.people) || 1,
+      location: effectiveLocation
+        ? {
+            id: effectiveLocation.id || 'device',
+            name: effectiveLocation.name,
+            state: effectiveLocation.state,
+            district: effectiveLocation.district,
+            lat: effectiveLocation.lat,
+            lon: effectiveLocation.lon,
+            precision: form.useDevice ? 'device' : 'approximate',
+          }
+        : null,
+      locationSource: form.useDevice ? 'device' : 'selected',
+    }
+    setReviewPayload(payload)
+    setReviewOpen(true)
+  }
+
+  const confirmSos = async () => {
+    if (!reviewPayload) return
     setSubmitting(true)
     try {
-      const record = await createSos({
-        ...form,
-        people: Number(form.people) || 1,
-        location: effectiveLocation
-          ? {
-              id: effectiveLocation.id || 'device',
-              name: effectiveLocation.name,
-              state: effectiveLocation.state,
-              district: effectiveLocation.district,
-              lat: effectiveLocation.lat,
-              lon: effectiveLocation.lon,
-              precision: form.useDevice ? 'device' : 'approximate',
-            }
-          : null,
-        locationSource: form.useDevice ? 'device' : 'selected',
-      })
+      const record = await createSos(reviewPayload)
+      setReviewOpen(false)
+      setReviewPayload(null)
       if (record.status === 'pending_offline' || isLocalOnly) {
         push({
           title: 'SOS saved — PENDING / OFFLINE',
@@ -160,7 +178,7 @@ export default function Sos() {
         })
       } else {
         push({
-          title: 'SOS queued',
+          title: 'SOS queued — not yet delivered',
           message: 'Saved to this device first. Status will only become SENT after a backend confirms receipt.',
           type: 'info',
           duration: 6000,
@@ -185,13 +203,13 @@ export default function Sos() {
       })
       return
     }
-    const result = await flush()
+    const result = await flush({ force: true })
     if (result.attempted === 0) {
       push({ title: 'Nothing to send', message: 'No queued records were eligible for delivery.', type: 'info' })
     } else if (result.sent > 0) {
-      push({ title: `${result.sent} record${result.sent === 1 ? '' : 's'} confirmed by the server`, message: 'Only server-confirmed records are marked SENT or ACKNOWLEDGED.', type: 'success' })
+      push({ title: `${result.sent} record${result.sent === 1 ? '' : 's'} confirmed by the server`, message: 'Only server-confirmed records are marked SENT or higher.', type: 'success' })
     } else {
-      push({ title: 'Delivery not confirmed', message: 'The server did not confirm receipt. Records remain pending on this device.', type: 'warning', duration: 6500 })
+      push({ title: 'Delivery not confirmed', message: 'The server did not confirm receipt. Records remain on this device with a retry schedule.', type: 'warning', duration: 6500 })
     }
   }
 
@@ -237,11 +255,31 @@ export default function Sos() {
           }
         />
 
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="mt-3 overflow-hidden rounded-xl border border-atlas-red/35 bg-gradient-to-r from-atlas-red/[0.17] via-atlas-red/[0.07] to-transparent p-4 shadow-[0_20px_60px_-35px_rgba(240,68,82,0.75)]">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-start gap-3">
+              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-atlas-red/40 bg-atlas-red/15 text-atlas-red">
+                <Siren size={22} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[14px] font-semibold text-white">Emergency? Create an SOS record now</p>
+                <p className="mt-0.5 max-w-xl text-[10px] leading-relaxed text-[#f0c0c4]">
+                  Saved on this device first with its original timestamp. A request is only marked SENT after the
+                  backend confirms receipt — never rely on ATLAS instead of calling 112.
+                </p>
+              </div>
+            </div>
+            <Button variant="danger" size="lg" icon={Siren} onClick={focusSosForm} className="w-full shrink-0 sm:w-auto">
+              Create SOS
+            </Button>
+          </div>
+        </div>
+
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <KpiTile label="Pending records" value={pendingCount} icon={Clock3} tone="amber" sub="Stored on this device" tag={<DataTag kind="demo" />} />
-          <KpiTile label="Acknowledged" value={acknowledgedCount} icon={CheckCircle2} tone="green" sub="Backend confirmed only" tag={<DataTag kind="demo" />} />
-          <KpiTile label="Connection" value={online ? 'Online' : 'Offline'} icon={online ? Wifi : WifiOff} tone={online ? 'cyan' : 'red'} sub={isLocalOnly ? 'Delivery disabled in local demo' : 'Delivery requires the backend'} />
-          <KpiTile label="Offline guides" value={EMERGENCY_GUIDES.length} icon={LifeBuoy} tone="violet" sub="Bundled with the app" tag={<DataTag kind="static" />} />
+          <KpiTile label="Responder updates" value={acknowledgedCount} icon={CheckCircle2} tone="green" sub="Server-confirmed only" tag={<DataTag kind="demo" />} />
+          <KpiTile label="Connection" value={online ? 'Online' : 'Offline'} icon={online ? Wifi : WifiOff} tone={online ? 'cyan' : 'red'} sub={isLocalOnly ? 'Delivery disabled in local demo' : nextRetryAt ? `Next auto-retry ${relativeTime(nextRetryAt)}` : 'Delivery requires the backend'} />
+          <KpiTile label="Offline guides" value={EMERGENCY_GUIDES.length} icon={LifeBuoy} tone="violet" sub={lastSyncAt ? `Last sync ${relativeTime(lastSyncAt)}` : 'Bundled with the app'} tag={<DataTag kind="static" />} />
         </div>
 
         {isLocalOnly && (
@@ -263,15 +301,15 @@ export default function Sos() {
         )}
 
         <div className="mt-3 grid gap-3 xl:grid-cols-12">
-          <Panel className="xl:col-span-7">
+          <Panel className="xl:col-span-7" id="sos-form">
             <PanelHeader
               title="Create an SOS record"
-              eyebrow="Saved locally first"
+              eyebrow="Review before saving"
               icon={Siren}
               tag={<DataTag kind="demo" />}
-              description="This form does not call emergency services. It creates an offline-first request for the demonstration volunteer workflow."
+              description="Choose a category, write a short message and optionally attach a location. You will review everything before it is saved."
             />
-            <form onSubmit={submit} className="space-y-3 p-4">
+            <form onSubmit={openReview} className="space-y-3 p-4">
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Hazard / situation" required htmlFor="hazard">
                   <Select id="hazard" value={form.hazardType} onChange={(e) => set('hazardType', e.target.value)}>
@@ -368,7 +406,7 @@ export default function Sos() {
                   The record is written to IndexedDB before a delivery attempt. Status remains <span className="text-atlas-amber">PENDING</span> until a backend confirms receipt.
                 </p>
                 <Button type="submit" variant="danger" size="md" icon={Siren} loading={submitting}>
-                  Save SOS to device
+                  Review SOS
                 </Button>
               </div>
             </form>
@@ -408,8 +446,10 @@ export default function Sos() {
                   ['pending_offline', 'Saved on this device. No message has left it.'],
                   ['queued', 'Waiting for a delivery attempt. Still not delivered.'],
                   ['sent', 'The backend confirmed receipt. This is not rescue confirmation.'],
-                  ['acknowledged', 'A backend record acknowledged the SOS. No responder is guaranteed.'],
-                  ['failed', 'The attempt did not succeed. The record remains on this device.'],
+                  ['accepted', 'A verified volunteer accepted the request in the app. Help is not guaranteed.'],
+                  ['en_route', 'The assigned volunteer reports they are travelling. Not independently verified.'],
+                  ['completed', 'The volunteer marked the assistance complete. Not verified by ATLAS.'],
+                  ['failed', 'Delivery stopped. Read the message and retry, or call 112.'],
                 ].map(([status, text]) => (
                   <div key={status} className="flex items-start gap-2">
                     <Badge tone={STATUS_TONE[status]} className="mt-0.5 shrink-0">{SOS_STATUS[status].label}</Badge>
@@ -519,14 +559,23 @@ export default function Sos() {
                             <span className="flex items-center gap-1"><MapPin size={9} /> {record.location?.name || 'Location not attached'}</span>
                             <span>Attempts: {record.attempts || 0}</span>
                             {record.lastAttemptAt && <span>Last attempt {relativeTime(record.lastAttemptAt)}</span>}
+                            {record.nextAttemptAt && !record.permanent && <span className="text-atlas-amber">Auto-retry {relativeTime(record.nextAttemptAt)}</span>}
                           </div>
+                          {record.assignedVolunteerName && (
+                            <p className="mt-1 flex items-center gap-1 text-[9px] text-atlas-cyan">
+                              <User size={10} /> Assigned responder: {record.assignedVolunteerName}
+                            </p>
+                          )}
                           {record.lastError && (
                             <p className={cn('mt-1.5 rounded-md border px-2 py-1 text-[8.5px] leading-relaxed', record.status === 'failed' ? 'border-atlas-red/20 bg-atlas-red/[0.04] text-[#f0a0a7]' : 'border-atlas-amber/20 bg-atlas-amber/[0.04] text-[#e0b370]')}>
                               {record.lastError}
                             </p>
                           )}
                           {record.serverId && (
-                            <p className="mono mt-1 text-[8px] text-atlas-faint">Server record: {record.serverId} · status {record.serverStatus || 'received'}</p>
+                            <p className="mono mt-1 text-[8px] text-atlas-faint">
+                              Server record: {record.serverId} · status {record.serverStatus || 'received'}
+                              {record.deliveryStatus ? ` · ${record.deliveryStatus}` : ''}
+                            </p>
                           )}
                         </div>
                       </div>
@@ -536,7 +585,7 @@ export default function Sos() {
                             Retry
                           </Button>
                         )}
-                        {!['cancelled', 'acknowledged'].includes(record.status) && (
+                        {!['cancelled', 'acknowledged', 'completed'].includes(record.status) && (
                           <Button size="xs" variant="ghost" onClick={() => cancel(record.id)}>
                             Cancel
                           </Button>
@@ -692,6 +741,63 @@ export default function Sos() {
           This card is for offline reference. ATLAS cannot dispatch help or guarantee delivery. Follow official instructions and call 112 in immediate danger.
         </p>
       </div>
+
+      <Modal
+        open={reviewOpen}
+        onClose={() => setReviewOpen(false)}
+        title="Review your SOS before saving"
+        description="Check the category, message and location. Nothing is sent until you confirm; the record is then written to this device first."
+        icon={Siren}
+        width="max-w-xl"
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setReviewOpen(false)}>Cancel</Button>
+            <Button variant="danger" icon={Siren} loading={submitting} onClick={confirmSos}>
+              Confirm &amp; save SOS
+            </Button>
+          </>
+        }
+      >
+        {reviewPayload && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone="red" dot>{reviewPayload.hazardType}</Badge>
+              <Badge tone="muted">{reviewPayload.severity}</Badge>
+              <Badge tone="muted">{reviewPayload.people} {reviewPayload.people === 1 ? 'person' : 'people'}</Badge>
+              <DataTag kind="demo" />
+            </div>
+            <div className="rounded-lg border border-white/[0.07] bg-white/[0.02] p-3">
+              <p className="label-xs mb-1">Message</p>
+              <p className="text-[11px] leading-relaxed text-slate-200">{reviewPayload.need}</p>
+              {reviewPayload.notes && <p className="mt-1.5 text-[10px] leading-relaxed text-atlas-muted">{reviewPayload.notes}</p>}
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                <p className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">Location</p>
+                <p className="mt-0.5 text-[10px] text-slate-200">
+                  {reviewPayload.location ? `${reviewPayload.location.name}, ${reviewPayload.location.state || ''}` : 'No location attached'}
+                </p>
+                <p className="text-[8px] text-atlas-faint">
+                  {reviewPayload.location?.precision === 'device' ? 'Device / last-known point' : 'Approximate selected area'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                <p className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">Volunteer location sharing</p>
+                <p className="mt-0.5 text-[10px] text-slate-200">
+                  {reviewPayload.consentVolunteerLocation ? 'Consent given for matched responders' : 'Not shared — approximate area only'}
+                </p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-atlas-amber/20 bg-atlas-amber/[0.04] p-2.5">
+              <p className="flex items-start gap-2 text-[9.5px] leading-relaxed text-[#e7bc7a]">
+                <AlertTriangle size={11} className="mt-0.5 shrink-0" />
+                This saves a demonstration record. It is not a call to emergency services. You can cancel this review
+                now, or cancel the saved record from the outbox later.
+              </p>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmDialog
         open={confirm112}

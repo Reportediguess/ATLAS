@@ -12,13 +12,18 @@ import {
   Languages,
   MessageSquarePlus,
   Plus,
+  RotateCcw,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
+  WifiOff,
+  Wrench,
   X,
 } from 'lucide-react'
 import { AtlasMark } from '../ui/AtlasLogo'
 import { Badge, DataTag, StatusDot } from '../ui/Badge'
+import { Markdown } from '../ai/Markdown'
 import { IconButton } from '../ui/Button'
 import { useChat } from '../../context/ChatContext'
 import { useData } from '../../context/DataContext'
@@ -31,47 +36,18 @@ const PROMPTS_EN = [
   'Why is flood risk elevated here?',
   'Compare rainfall with historical events',
   'What precautions should I take during a cyclone?',
-  'Explain this risk assessment',
+  'Explain photosynthesis simply',
+  'What is 12.5% of 240?',
+  'Write a Python function to reverse a string',
 ]
-const PROMPTS_HI = ['यहाँ बाढ़ का जोखिम क्यों बढ़ा है?', 'बारिश की ऐतिहासिक तुलना करें', 'चक्रवात में क्या सावधानी रखें?', 'इस जोखिम आकलन को समझाएं']
-
-function RichText({ text }) {
-  const blocks = String(text || '').split(/\n\n+/)
-  return (
-    <div className="space-y-2">
-      {blocks.map((block, bi) => {
-        const lines = block.split('\n')
-        return (
-          <div key={bi} className="space-y-1">
-            {lines.map((line, li) => {
-              const trimmed = line.trim()
-              if (!trimmed) return null
-              const isBullet = trimmed.startsWith('•') || /^\d+\.\s/.test(trimmed)
-              const content = isBullet ? trimmed.replace(/^•\s?/, '').replace(/^(\d+)\.\s/, '$1. ') : trimmed
-              const parts = content.split(/(\*\*[^*]+\*\*)/g)
-              return (
-                <p key={li} className={cn('text-[11px] leading-[1.65] text-slate-300', isBullet && 'flex gap-1.5 pl-0.5')}>
-                  {isBullet && <span className="mt-[5px] h-1 w-1 shrink-0 rounded-full bg-atlas-cyan/60" />}
-                  <span>
-                    {parts.map((part, pi) =>
-                      part.startsWith('**') && part.endsWith('**') ? (
-                        <strong key={pi} className="font-semibold text-slate-100">
-                          {part.slice(2, -2)}
-                        </strong>
-                      ) : (
-                        <span key={pi}>{part}</span>
-                      ),
-                    )}
-                  </span>
-                </p>
-              )
-            })}
-          </div>
-        )
-      })}
-    </div>
-  )
-}
+const PROMPTS_HI = [
+  'यहाँ बाढ़ का जोखिम क्यों बढ़ा है?',
+  'बारिश की ऐतिहासिक तुलना करें',
+  'चक्रवात में क्या सावधानी रखें?',
+  'प्रकाश संश्लेषण सरल भाषा में समझाएं',
+  '240 का 12.5% कितना है?',
+  'स्ट्रिंग उलटने का Python फ़ंक्शन लिखें',
+]
 
 function TypingDots() {
   return (
@@ -92,6 +68,12 @@ export function ChatPanel() {
     messages,
     pending,
     send,
+    stop,
+    regenerate,
+    retry,
+    error,
+    engineStatus,
+    online,
     startNew,
     conversations,
     selectConversation,
@@ -200,13 +182,15 @@ export function ChatPanel() {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <p className="text-[11.5px] font-semibold text-white">ATLAS AI</p>
-            {lastAssistant ? (
-              <Badge tone={lastAssistant.engine === 'llm' ? 'green' : 'violet'}>{lastAssistant.engine === 'llm' ? 'LLM connected' : 'Rule-based demo'}</Badge>
+            {(lastAssistant ? lastAssistant.isGenerative : engineStatus?.isGenerative) ? (
+              <Badge tone="green">LLM connected</Badge>
             ) : (
-              <Badge tone="violet">Demo engine</Badge>
+              <Badge tone="violet">{engineStatus?.offlineMode === false ? 'Model unavailable' : 'Offline knowledge'}</Badge>
             )}
           </div>
-          <p className="text-[8.5px] uppercase tracking-[0.1em] text-atlas-faint">Context-aware assistant</p>
+          <p className="text-[8.5px] uppercase tracking-[0.1em] text-atlas-faint">
+            {lastAssistant?.isGenerative ? 'Grounded + tools' : 'Bundled guidance · no model'}
+          </p>
         </div>
         <IconButton label="Conversation history" size="sm" onClick={() => setHistoryOpen((v) => !v)}>
           <History size={14} />
@@ -240,6 +224,19 @@ export function ChatPanel() {
           <Languages size={9} /> {hindi ? 'हिंदी' : 'EN'}
         </button>
       </div>
+
+      {(!online || engineStatus?.offlineMode) && (
+        <div className="flex shrink-0 items-start gap-1.5 border-b border-atlas-amber/15 bg-atlas-amber/[0.06] px-3 py-1.5">
+          <WifiOff size={10} className="mt-0.5 shrink-0 text-atlas-amber" />
+          <p className="text-[8.5px] leading-relaxed text-atlas-amber/90">
+            {!online
+              ? 'You are offline. ATLAS can still use bundled guidance and the last dashboard data, but cannot reach a model.'
+              : engineStatus?.reachable === false
+                ? 'The assistant backend is unreachable. Answers fall back to local rules and bundled guidance until it reconnects.'
+                : 'Offline knowledge mode — no generative model is configured. Answers use bundled guidance and dashboard data.'}
+          </p>
+        </div>
+      )}
 
       {historyOpen && (
         <div className="absolute inset-x-0 top-[104px] z-20 max-h-[55%] overflow-y-auto border-b border-white/[0.08] bg-[#091423]/98 p-2 shadow-2xl backdrop-blur-xl">
@@ -280,7 +277,7 @@ export function ChatPanel() {
                 </div>
               </div>
               <p className="mt-2.5 text-[10.5px] leading-relaxed text-atlas-muted">
-                I&apos;m grounded in the selected location&apos;s <span className="text-slate-200">demonstration weather</span>, hazard indices and sample bulletins. Ask me to explain values, compare with historical events, or walk through preparedness guidance.
+                Ask about science, maths, history, programming or everyday questions — or about the selected location&apos;s weather, hazard indices and preparedness guidance. ATLAS uses a configured model when available, otherwise a clearly labelled offline knowledge mode.
               </p>
               <div className="mt-2 flex items-center gap-1.5">
                 <DataTag kind={dataMode} />
@@ -303,7 +300,7 @@ export function ChatPanel() {
             </div>
             <p className="mt-3 flex items-start gap-1.5 text-[8.5px] leading-relaxed text-atlas-faint">
               <TriangleAlert size={10} className="mt-0.5 shrink-0 text-atlas-amber/70" />
-              Rule-based demonstration assistant unless a backend LLM is configured. Responses can be wrong and are not official warnings.
+              Responses can be wrong and are not official warnings. The engine label shows whether a model or offline knowledge mode answered.
             </p>
           </div>
         ) : (
@@ -322,18 +319,41 @@ export function ChatPanel() {
                   </span>
                   <div className="min-w-0 flex-1">
                     <div className="rounded-lg rounded-tl-sm border border-white/[0.07] bg-[#081524]/80 px-2.5 py-2">
-                      <RichText text={m.content} />
+                      <Markdown text={m.content} compact streaming={Boolean(m.streaming)} />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span className={cn('text-[8px] uppercase tracking-[0.08em]', m.engine === 'llm' ? 'text-atlas-green' : 'text-atlas-violet')}>
-                        {m.engine === 'llm' ? 'LLM · grounded' : 'Demo reasoning engine'}
+                      <span className={cn('text-[8px] uppercase tracking-[0.08em]', m.isGenerative ? 'text-atlas-green' : 'text-atlas-violet')}>
+                        {m.isGenerative ? 'LLM · grounded' : m.usedFallback ? 'Local fallback' : 'Offline knowledge'}
                       </span>
+                      {m.stopped && <span className="text-[8px] text-atlas-amber/80">· stopped</span>}
                       <span className="text-[8px] text-atlas-faint">·</span>
                       <button onClick={() => copyMessage(m)} className="flex items-center gap-0.5 text-[8px] text-atlas-faint hover:text-atlas-cyan">
                         {copiedId === m.id ? <Check size={9} /> : <Copy size={9} />} {copiedId === m.id ? 'Copied' : 'Copy'}
                       </button>
-                      {m.usedFallback && <span className="text-[8px] text-atlas-amber/80">· local fallback</span>}
+                      {m.id === lastAssistant?.id && !pending && (
+                        <button onClick={regenerate} className="flex items-center gap-0.5 text-[8px] text-atlas-faint hover:text-atlas-cyan">
+                          <RotateCcw size={8} /> Regenerate
+                        </button>
+                      )}
+                      {m.usedFallback && <span className="text-[8px] text-atlas-amber/80">· provider unavailable</span>}
                     </div>
+                    {m.sources?.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {m.sources.slice(0, 3).map((source, index) => (
+                          <span key={`${source.name}-${index}`} className="rounded-full border border-white/[0.07] bg-white/[0.02] px-1.5 py-0.5 text-[7.5px] text-atlas-faint" title={source.url || source.name}>
+                            {source.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {m.toolsUsed?.length > 0 && (
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-[7.5px] text-atlas-faint">
+                        <Wrench size={8} />
+                        {m.toolsUsed.slice(-3).map((tool, index) => (
+                          <span key={`${tool}-${index}`} className="rounded bg-white/[0.03] px-1 py-0.5">{tool}</span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               ),
@@ -359,6 +379,18 @@ export function ChatPanel() {
         )}
       </div>
 
+      {error && (
+        <div className="mx-2.5 mb-1 flex shrink-0 items-start gap-1.5 rounded-md border border-atlas-red/20 bg-atlas-red/[0.06] px-2 py-1.5">
+          <TriangleAlert size={10} className="mt-0.5 shrink-0 text-atlas-red" />
+          <p className="flex-1 text-[8.5px] leading-relaxed text-atlas-red/90">{error.message}</p>
+          {error.canRetry && (
+            <button onClick={retry} className="flex items-center gap-0.5 text-[8px] font-medium text-atlas-red hover:underline">
+              <RotateCcw size={8} /> Retry
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Composer */}
       <div className="shrink-0 border-t border-white/[0.06] bg-[#060f1c] p-2.5">
         <div className="rounded-lg border border-white/[0.1] bg-[#081322] transition-colors focus-within:border-atlas-cyan/30">
@@ -368,7 +400,7 @@ export function ChatPanel() {
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={onKeyDown}
             rows={2}
-            placeholder={hindi ? 'मौसम, जोखिम या तैयारी के बारे में पूछें…' : 'Ask about weather, risk or preparedness…'}
+            placeholder={hindi ? 'मौसम, विज्ञान, गणित या तैयारी के बारे में पूछें…' : 'Ask about weather, science, maths or preparedness…'}
             className="max-h-28 min-h-[46px] w-full resize-none bg-transparent px-2.5 pt-2 text-[11px] leading-relaxed text-slate-100 placeholder:text-atlas-faint focus:outline-none"
             aria-label="Message ATLAS AI"
           />
@@ -377,20 +409,31 @@ export function ChatPanel() {
               <button onClick={() => setLanguage(hindi ? 'en' : 'hi')} className="rounded px-1 py-0.5 text-[8.5px] font-medium text-atlas-faint hover:bg-white/5 hover:text-atlas-cyan">
                 {hindi ? 'हिंदी → EN' : 'EN → हिंदी'}
               </button>
-              <span className="text-[8px] text-atlas-faint">· demo context</span>
+              <span className="text-[8px] text-atlas-faint">· {engineStatus?.isGenerative ? 'model + tools' : 'offline knowledge'}</span>
             </div>
-            <button
-              onClick={() => submit()}
-              disabled={!input.trim() || pending}
-              className="grid h-6 w-6 place-items-center rounded-md bg-atlas-cyan text-[#041416] transition-opacity disabled:opacity-30"
-              aria-label="Send message"
-            >
-              <ArrowUp size={13} strokeWidth={2.4} />
-            </button>
+            {pending ? (
+              <button
+                onClick={stop}
+                className="grid h-6 w-6 place-items-center rounded-md border border-atlas-red/40 bg-atlas-red/10 text-atlas-red"
+                aria-label="Stop generating"
+                title="Stop generating"
+              >
+                <Square size={10} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                onClick={() => submit()}
+                disabled={!input.trim()}
+                className="grid h-6 w-6 place-items-center rounded-md bg-atlas-cyan text-[#041416] transition-opacity disabled:opacity-30"
+                aria-label="Send message"
+              >
+                <ArrowUp size={13} strokeWidth={2.4} />
+              </button>
+            )}
           </div>
         </div>
         <p className="mt-1.5 px-0.5 text-[8px] leading-relaxed text-atlas-faint">
-          Not a substitute for IMD/NDMA warnings or emergency services. In immediate danger call <a href="tel:112" className="text-atlas-cyan">112</a>.
+          Not a substitute for IMD/NDMA warnings or emergency services. In emergency call <a href="tel:112" className="text-atlas-cyan">112</a>.
         </p>
       </div>
     </aside>

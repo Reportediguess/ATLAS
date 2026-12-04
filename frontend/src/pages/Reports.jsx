@@ -414,12 +414,12 @@ export default function Reports() {
         doc.setFontSize(8.2)
         doc.setTextColor(42, 56, 74)
         const lines = [
-          `Weather: ${isLive ? weather.meta?.source || 'Live provider' : 'Local deterministic synthetic generator (demo). Not observed or forecast data.'}`,
+          `Weather: ${isLive ? `${weather.meta?.source || 'Live provider'} — ${weather.meta?.attribution || 'provider attribution not supplied'}` : 'Local deterministic synthetic generator (demo). Not observed or forecast data.'}`,
           'Risk: rule-based weighted composite produced in the browser (lib/risk.js). Index, not probability. Uncalibrated, no outcome validation.',
           'Alerts: demonstration bulletins (data/alerts.js). No official CAP / IMD / NDMA feed is connected.',
           `Historical: small curated public-record sample (${HISTORICAL_SOURCES.length} source families). Not exhaustive; figures may be revised.`,
           'Assistance & SOS: demonstration records stored in this browser (IndexedDB) or a configured backend. No real dispatch.',
-          'Map: © OpenStreetMap contributors, © CARTO. Coordinates are approximate centroids.',
+          'Map: © OpenStreetMap contributors. Coordinates are approximate centroids.',
         ]
         lines.forEach((line) => {
           const chunks = doc.splitTextToSize(`• ${line}`, contentWidth)
@@ -653,11 +653,11 @@ export default function Reports() {
           <PanelHeader title="Source attribution" eyebrow="Where the report content comes from" icon={BookOpen} tag={<DataTag kind="static" />} dense />
           <div className="grid gap-2 p-3 sm:grid-cols-2">
             {[
-              { name: isLive ? weather.meta?.source || 'Live weather provider' : 'Local synthetic weather generator', note: isLive ? 'Provider response used for current/hourly/daily values.' : 'Deterministic demonstration values. Not observations or forecasts.' },
+              { name: isLive ? weather.meta?.source || 'Live weather provider' : 'Local synthetic weather generator', note: isLive ? `${weather.meta?.attribution || 'Provider response used for current/hourly/daily values.'} Current conditions are model-based, not station observations.` : 'Deterministic demonstration values. Not observations or forecasts.' },
               { name: 'ATLAS risk engine (lib/risk.js)', note: 'Rule-based weighted composite. Index only, not probability, not calibrated.' },
               { name: 'Demonstration alert catalogue', note: 'Fictional bulletins. No IMD/NDMA/CAP feed connected.' },
               ...HISTORICAL_SOURCES.slice(0, 3).map((s) => ({ name: s.name, note: s.description })),
-              { name: 'OpenStreetMap / CARTO', note: 'Base map tiles and attribution for map figures.' },
+              { name: 'OpenStreetMap', note: 'Base map tiles and attribution for map figures.' },
             ].map((s) => (
               <div key={s.name} className="rounded-lg border border-white/[0.06] bg-white/[0.02] p-2.5">
                 <p className="text-[10px] font-medium text-slate-200">{s.name}</p>

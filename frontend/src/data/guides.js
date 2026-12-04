@@ -161,6 +161,10 @@ export const SOS_STATUS = {
   sending: { label: 'Sending…', tone: 'cyan' },
   sent: { label: 'SENT to server', tone: 'green' },
   acknowledged: { label: 'ACKNOWLEDGED', tone: 'cyan' },
+  accepted: { label: 'ACCEPTED by volunteer', tone: 'cyan' },
+  en_route: { label: 'VOLUNTEER EN ROUTE', tone: 'blue' },
+  on_scene: { label: 'VOLUNTEER ON SCENE', tone: 'blue' },
+  completed: { label: 'COMPLETED', tone: 'green' },
   failed: { label: 'Delivery failed — retry', tone: 'red' },
   cancelled: { label: 'Cancelled', tone: 'muted' },
 }

@@ -26,6 +26,7 @@ import { useAuth } from '../../context/AuthContext'
 import { useData } from '../../context/DataContext'
 import { useSos } from '../../context/SosContext'
 import { useRequests } from '../../context/RequestsContext'
+import { useInbox } from '../../context/InboxContext'
 import { useChat } from '../../context/ChatContext'
 import { useUI } from '../../context/UIContext'
 
@@ -76,6 +77,7 @@ export function Sidebar() {
   const { alertCount, dataMode, connection } = useData()
   const { pendingCount } = useSos()
   const { volunteerQueue } = useRequests()
+  const { openCount: inboxOpen } = useInbox()
   const { openPanel, panelOpen } = useChat()
   const { navOpen, setNavOpen } = useUI()
   const routerLocation = useRouterLocation()
@@ -155,7 +157,7 @@ export function Sidebar() {
               to="/app/volunteers"
               icon={Users}
               label={isVolunteer ? 'Volunteer Desk' : 'Volunteer Network'}
-              badge={isVolunteer && volunteerQueue.length ? <CountBadge tone="cyan">{volunteerQueue.length}</CountBadge> : null}
+              badge={isVolunteer && (inboxOpen + volunteerQueue.length) ? <CountBadge tone="cyan">{inboxOpen + volunteerQueue.length}</CountBadge> : null}
             />
             <NavItem to="/app/reports" icon={FileText} label="Reports" />
           </Group>

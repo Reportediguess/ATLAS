@@ -14,8 +14,28 @@
 import { HAZARDS, RISK_DISCLAIMER, riskLevel } from '../data/hazards'
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n))
-const round = (n, d = 0) => Math.round(n * 10 ** d) / 10 ** d
-const sum = (arr, key) => arr.reduce((acc, x) => acc + (Number(x[key]) || 0), 0)
+const round = (n, d = 0) => {
+  if (n == null || Number.isNaN(Number(n))) return null
+  return Math.round(Number(n) * 10 ** d) / 10 ** d
+}
+const sum = (arr, key) => {
+  const values = arr.map((x) => x[key]).filter((v) => v != null && Number.isFinite(Number(v)))
+  return values.length ? values.reduce((acc, v) => acc + Number(v), 0) : null
+}
+const maxOf = (values) => {
+  const nums = values.filter((v) => v != null && Number.isFinite(Number(v))).map(Number)
+  return nums.length ? Math.max(...nums) : null
+}
+const minOf = (values) => {
+  const nums = values.filter((v) => v != null && Number.isFinite(Number(v))).map(Number)
+  return nums.length ? Math.min(...nums) : null
+}
+// Null-safe scaling. Plain `null * 100` evaluates to 0 in JS, which would
+// silently pretend missing data is a real measurement.
+const scaled = (value, factor) =>
+  value == null || !Number.isFinite(Number(value)) ? null : Number(value) * factor
+const dryProxy = (soilMoisture) =>
+  soilMoisture == null || !Number.isFinite(Number(soilMoisture)) ? null : 1 - Number(soilMoisture)
 
 /** Linear ramp. Supports descending ranges (lo > hi). */
 function ramp(value, lo, hi) {
@@ -49,90 +69,115 @@ const SOURCE = {
   unavailable: 'Not connected in this deployment',
 }
 
-function getWindows(weather) {
-  const hourly = weather.hourly || []
-  const daily = weather.daily || []
+function sourcesFor(weather) {
+  const live = weather?.meta?.dataMode === 'live' && !weather?.meta?.isSynthetic
+  if (!live) return SOURCE
   return {
-    rain24: sum(hourly.slice(0, 24), 'rainfallMm'),
-    rain48: sum(hourly.slice(0, 48), 'rainfallMm'),
-    rain72: sum(hourly.slice(0, 48), 'rainfallMm') + (daily[2]?.rainfallMm || 0),
-    rain7d: daily.reduce((a, d) => a + (d.rainfallMm || 0), 0),
-    maxTemp: Math.max(weather.current.tempC, ...daily.slice(0, 3).map((d) => d.maxC || 0)),
-    minTemp: Math.min(...daily.slice(0, 3).map((d) => d.minC || 99)),
-    hotDays: daily.slice(0, 5).filter((d) => d.maxC >= 37).length,
-    windyMax: Math.max(weather.current.gustKph, ...daily.slice(0, 2).map((d) => d.windMaxKph || 0)),
+    synthetic: 'Open-Meteo model current conditions',
+    syntheticForecast: 'Open-Meteo model forecast',
+    derived: 'Derived from Open-Meteo weather (proxy)',
+    unavailable: SOURCE.unavailable,
   }
 }
 
-function floodFactors(weather, location, win) {
-  const c = weather.current
+function relabelNote(note, live) {
+  if (!live) return note
+  return note
+    .replaceAll('Derived from synthetic', 'Derived from Open-Meteo')
+    .replaceAll('Synthetic', 'Open-Meteo')
+    .replaceAll('synthetic', 'Open-Meteo')
+    .replaceAll('demo weather', 'Open-Meteo weather')
+}
+
+function getWindows(weather) {
+  const current = weather.current || {}
+  const hourly = weather.hourly || []
+  const daily = weather.daily || []
+  const rain24 = sum(hourly.slice(0, 24), 'rainfallMm')
+  const rain48 = sum(hourly.slice(0, 48), 'rainfallMm')
+  return {
+    rain24,
+    rain48,
+    rain72: rain48 == null ? null : rain48 + (daily[2]?.rainfallMm || 0),
+    rain7d: sum(daily, 'rainfallMm'),
+    maxTemp: maxOf([current.tempC, ...daily.slice(0, 3).map((d) => d.maxC)]),
+    minTemp: minOf(daily.slice(0, 3).map((d) => d.minC)),
+    hotDays: daily.slice(0, 5).some((d) => d.maxC != null)
+      ? daily.slice(0, 5).filter((d) => d.maxC >= 37).length
+      : null,
+    windyMax: maxOf([current.gustKph, ...daily.slice(0, 2).map((d) => d.windMaxKph)]),
+  }
+}
+
+function floodFactors(weather, location, win, src) {
+  const c = weather.current || {}
   return [
-    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 120), weight: 0.3, kind: 'forecast', source: SOURCE.syntheticForecast, group: 'Meteorological', note: 'Accumulated from the next 24 hourly forecast steps.' }),
-    makeFactor({ key: 'rain72', label: '72-hour rainfall', value: round(win.rain72, 1), unit: 'mm', score: ramp(win.rain72, 0, 260), weight: 0.2, kind: 'forecast', source: SOURCE.syntheticForecast, group: 'Meteorological', note: '48 hourly steps plus the third daily total.' }),
-    makeFactor({ key: 'soil', label: 'Soil moisture', value: round(c.soilMoisture * 100, 0), unit: '% saturation', score: ramp(c.soilMoisture, 0.15, 0.9), weight: 0.22, kind: 'estimate', source: SOURCE.derived, group: 'Hydrological', note: 'Derived proxy, not a gauge or satellite retrieval.' }),
-    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 40, 95), weight: 0.08, kind: 'observation', source: SOURCE.synthetic, note: 'Synthetic local humidity.' }),
-    makeFactor({ key: 'terrain', label: 'Terrain / drainage proxy', value: location.elevation, unit: 'm elevation', score: ramp(location.elevation, 900, 5), weight: 0.1, kind: 'estimate', source: SOURCE.derived, group: 'Terrain', note: 'Low elevation is used as a coarse drainage proxy. No DEM or drainage network is connected.' }),
-    makeFactor({ key: 'river', label: 'River gauge level', value: null, score: null, weight: 0.1, kind: 'unavailable', source: SOURCE.unavailable, group: 'Hydrological', note: 'Central Water Commission gauge feed not configured.' }),
+    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 120), weight: 0.3, kind: 'forecast', source: src.syntheticForecast, group: 'Meteorological', note: 'Accumulated from the next 24 hourly forecast steps.' }),
+    makeFactor({ key: 'rain72', label: '72-hour rainfall', value: round(win.rain72, 1), unit: 'mm', score: ramp(win.rain72, 0, 260), weight: 0.2, kind: 'forecast', source: src.syntheticForecast, group: 'Meteorological', note: '48 hourly steps plus the third daily total.' }),
+    makeFactor({ key: 'soil', label: 'Soil moisture', value: round(scaled(c.soilMoisture, 100), 0), unit: '% saturation', score: ramp(c.soilMoisture, 0.15, 0.9), weight: 0.22, kind: 'estimate', source: src.derived, group: 'Hydrological', note: 'Derived proxy, not a gauge or satellite retrieval.' }),
+    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 40, 95), weight: 0.08, kind: 'observation', source: src.synthetic, note: 'Synthetic local humidity.' }),
+    makeFactor({ key: 'terrain', label: 'Terrain / drainage proxy', value: location.elevation, unit: 'm elevation', score: ramp(location.elevation, 900, 5), weight: 0.1, kind: 'estimate', source: src.derived, group: 'Terrain', note: 'Low elevation is used as a coarse drainage proxy. No DEM or drainage network is connected.' }),
+    makeFactor({ key: 'river', label: 'River gauge level', value: null, score: null, weight: 0.1, kind: 'unavailable', source: src.unavailable, group: 'Hydrological', note: 'Central Water Commission gauge feed not configured.' }),
   ]
 }
 
-function cycloneFactors(weather, location, win) {
-  const c = weather.current
+function cycloneFactors(weather, location, win, src) {
+  const c = weather.current || {}
   return [
-    makeFactor({ key: 'wind', label: 'Sustained wind', value: c.windKph, unit: 'km/h', score: ramp(c.windKph, 20, 160), weight: 0.3, kind: 'observation', source: SOURCE.synthetic, note: 'Synthetic 10-minute mean wind proxy.' }),
-    makeFactor({ key: 'gust', label: 'Wind gusts', value: c.gustKph, unit: 'km/h', score: ramp(c.gustKph, 30, 220), weight: 0.18, kind: 'estimate', source: SOURCE.derived, note: 'Derived gust multiplier.' }),
-    makeFactor({ key: 'pressure', label: 'Sea-level pressure', value: c.pressureHpa, unit: 'hPa', score: ramp(c.pressureHpa, 1012, 955), weight: 0.2, kind: 'observation', source: SOURCE.synthetic, note: 'Lower pressure increases the score.' }),
-    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 220), weight: 0.12, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Rainband proxy from synthetic forecast.' }),
+    makeFactor({ key: 'wind', label: 'Sustained wind', value: c.windKph, unit: 'km/h', score: ramp(c.windKph, 20, 160), weight: 0.3, kind: 'observation', source: src.synthetic, note: 'Synthetic 10-minute mean wind proxy.' }),
+    makeFactor({ key: 'gust', label: 'Wind gusts', value: c.gustKph, unit: 'km/h', score: ramp(c.gustKph, 30, 220), weight: 0.18, kind: 'estimate', source: src.derived, note: 'Derived gust multiplier.' }),
+    makeFactor({ key: 'pressure', label: 'Sea-level pressure', value: c.pressureHpa, unit: 'hPa', score: ramp(c.pressureHpa, 1012, 955), weight: 0.2, kind: 'observation', source: src.synthetic, note: 'Lower pressure increases the score.' }),
+    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 220), weight: 0.12, kind: 'forecast', source: src.syntheticForecast, note: 'Rainband proxy from synthetic forecast.' }),
     makeFactor({ key: 'exposure', label: 'Coastal exposure', value: location.coastal ? 'Coastal' : 'Inland', score: location.coastal ? 88 : 22, weight: 0.1, kind: 'static', source: 'Curated location catalogue', group: 'Exposure', note: 'Coarse coastal flag only; distance to coast is not modelled.' }),
-    makeFactor({ key: 'sst', label: 'Sea-surface temperature', value: null, score: null, weight: 0.1, kind: 'unavailable', source: SOURCE.unavailable, group: 'Ocean', note: 'No ocean/SST feed connected.' }),
+    makeFactor({ key: 'sst', label: 'Sea-surface temperature', value: null, score: null, weight: 0.1, kind: 'unavailable', source: src.unavailable, group: 'Ocean', note: 'No ocean/SST feed connected.' }),
   ]
 }
 
-function thunderstormFactors(weather, location, win) {
-  const c = weather.current
+function thunderstormFactors(weather, location, win, src) {
+  const c = weather.current || {}
   return [
-    makeFactor({ key: 'cape', label: 'CAPE (instability)', value: Math.round(c.capeJkg), unit: 'J/kg', score: ramp(c.capeJkg, 400, 4500), weight: 0.32, kind: 'estimate', source: SOURCE.derived, note: 'Derived from synthetic temperature and humidity — not a sounding.' }),
-    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 45, 95), weight: 0.18, kind: 'observation', source: SOURCE.synthetic, note: 'Moisture availability proxy.' }),
-    makeFactor({ key: 'gust', label: 'Wind gusts', value: c.gustKph, unit: 'km/h', score: ramp(c.gustKph, 25, 110), weight: 0.18, kind: 'estimate', source: SOURCE.derived, note: 'Downburst potential proxy.' }),
-    makeFactor({ key: 'rain', label: 'Rainfall intensity', value: c.rainfallMm, unit: 'mm/h', score: ramp(c.rainfallMm, 0, 30), weight: 0.12, kind: 'observation', source: SOURCE.synthetic, note: 'Synthetic hourly intensity.' }),
-    makeFactor({ key: 'cloud', label: 'Cloud cover', value: c.cloudCoverPct, unit: '%', score: ramp(c.cloudCoverPct, 30, 100), weight: 0.1, kind: 'observation', source: SOURCE.synthetic, note: 'Convective cloud proxy.' }),
-    makeFactor({ key: 'shear', label: 'Vertical wind shear', value: null, score: null, weight: 0.1, kind: 'unavailable', source: SOURCE.unavailable, group: 'Atmospheric', note: 'No upper-air sounding or shear product connected.' }),
+    makeFactor({ key: 'cape', label: 'CAPE (instability)', value: round(c.capeJkg), unit: 'J/kg', score: ramp(c.capeJkg, 400, 4500), weight: 0.32, kind: 'estimate', source: src.derived, note: 'Derived from synthetic temperature and humidity — not a sounding.' }),
+    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 45, 95), weight: 0.18, kind: 'observation', source: src.synthetic, note: 'Moisture availability proxy.' }),
+    makeFactor({ key: 'gust', label: 'Wind gusts', value: c.gustKph, unit: 'km/h', score: ramp(c.gustKph, 25, 110), weight: 0.18, kind: 'estimate', source: src.derived, note: 'Downburst potential proxy.' }),
+    makeFactor({ key: 'rain', label: 'Rainfall intensity', value: c.rainfallMm, unit: 'mm/h', score: ramp(c.rainfallMm, 0, 30), weight: 0.12, kind: 'observation', source: src.synthetic, note: 'Synthetic hourly intensity.' }),
+    makeFactor({ key: 'cloud', label: 'Cloud cover', value: c.cloudCoverPct, unit: '%', score: ramp(c.cloudCoverPct, 30, 100), weight: 0.1, kind: 'observation', source: src.synthetic, note: 'Convective cloud proxy.' }),
+    makeFactor({ key: 'shear', label: 'Vertical wind shear', value: null, score: null, weight: 0.1, kind: 'unavailable', source: src.unavailable, group: 'Atmospheric', note: 'No upper-air sounding or shear product connected.' }),
   ]
 }
 
-function heatwaveFactors(weather, location, win) {
-  const c = weather.current
+function heatwaveFactors(weather, location, win, src) {
+  const c = weather.current || {}
   return [
-    makeFactor({ key: 'maxTemp', label: 'Maximum temperature', value: round(win.maxTemp, 1), unit: '°C', score: ramp(win.maxTemp, 32, 47), weight: 0.34, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Highest forecast maximum in the next 3 days.' }),
-    makeFactor({ key: 'feels', label: 'Apparent temperature', value: c.feelsLikeC, unit: '°C', score: ramp(c.feelsLikeC, 34, 54), weight: 0.18, kind: 'estimate', source: SOURCE.derived, note: 'Heat-index style approximation.' }),
-    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 30, 92), weight: 0.1, kind: 'observation', source: SOURCE.synthetic, note: 'Humidity increases heat stress in hot conditions.' }),
-    makeFactor({ key: 'duration', label: 'Hot-day duration', value: win.hotDays, unit: 'days ≥37°C', score: ramp(win.hotDays, 0, 5), weight: 0.18, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Counts forecast days at or above 37°C.' }),
-    makeFactor({ key: 'night', label: 'Night-time relief', value: round(win.minTemp, 1), unit: '°C min', score: ramp(win.minTemp, 24, 34), weight: 0.1, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Warmer nights reduce recovery.' }),
-    makeFactor({ key: 'dryness', label: 'Surface dryness', value: round((1 - c.soilMoisture) * 100, 0), unit: '% dry proxy', score: ramp(1 - c.soilMoisture, 0.15, 0.85), weight: 0.1, kind: 'estimate', source: SOURCE.derived, group: 'Land surface', note: 'Low soil moisture amplifies surface heating.' }),
+    makeFactor({ key: 'maxTemp', label: 'Maximum temperature', value: round(win.maxTemp, 1), unit: '°C', score: ramp(win.maxTemp, 32, 47), weight: 0.34, kind: 'forecast', source: src.syntheticForecast, note: 'Highest forecast maximum in the next 3 days.' }),
+    makeFactor({ key: 'feels', label: 'Apparent temperature', value: c.feelsLikeC, unit: '°C', score: ramp(c.feelsLikeC, 34, 54), weight: 0.18, kind: 'estimate', source: src.derived, note: 'Heat-index style approximation.' }),
+    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 30, 92), weight: 0.1, kind: 'observation', source: src.synthetic, note: 'Humidity increases heat stress in hot conditions.' }),
+    makeFactor({ key: 'duration', label: 'Hot-day duration', value: win.hotDays, unit: 'days ≥37°C', score: ramp(win.hotDays, 0, 5), weight: 0.18, kind: 'forecast', source: src.syntheticForecast, note: 'Counts forecast days at or above 37°C.' }),
+    makeFactor({ key: 'night', label: 'Night-time relief', value: round(win.minTemp, 1), unit: '°C min', score: ramp(win.minTemp, 24, 34), weight: 0.1, kind: 'forecast', source: src.syntheticForecast, note: 'Warmer nights reduce recovery.' }),
+    makeFactor({ key: 'dryness', label: 'Surface dryness', value: round(scaled(dryProxy(c.soilMoisture), 100), 0), unit: '% dry proxy', score: ramp(dryProxy(c.soilMoisture), 0.15, 0.85), weight: 0.1, kind: 'estimate', source: src.derived, group: 'Land surface', note: 'Low soil moisture amplifies surface heating.' }),
   ]
 }
 
-function landslideFactors(weather, location, win) {
-  const c = weather.current
+function landslideFactors(weather, location, win, src) {
+  const c = weather.current || {}
   const slopeScore = location.elevation > 1200 ? 92 : location.elevation > 500 ? 74 : location.elevation > 150 ? 48 : 16
   return [
-    makeFactor({ key: 'rain72', label: '72-hour rainfall', value: round(win.rain72, 1), unit: 'mm', score: ramp(win.rain72, 0, 320), weight: 0.3, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Accumulated rainfall proxy.' }),
-    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 160), weight: 0.2, kind: 'forecast', source: SOURCE.syntheticForecast, note: 'Short-duration trigger proxy.' }),
-    makeFactor({ key: 'soil', label: 'Soil moisture', value: round(c.soilMoisture * 100, 0), unit: '% saturation', score: ramp(c.soilMoisture, 0.2, 0.95), weight: 0.2, kind: 'estimate', source: SOURCE.derived, group: 'Hydrological', note: 'Antecedent moisture proxy.' }),
-    makeFactor({ key: 'slope', label: 'Terrain / slope proxy', value: location.elevation, unit: 'm elevation', score: slopeScore, weight: 0.15, kind: 'estimate', source: SOURCE.derived, group: 'Terrain', note: 'Elevation is a weak proxy for slope; no DEM or slope-stability model.' }),
-    makeFactor({ key: 'geology', label: 'Geology / land use', value: null, score: null, weight: 0.15, kind: 'unavailable', source: SOURCE.unavailable, group: 'Terrain', note: 'No geological survey or land-use layer connected.' }),
+    makeFactor({ key: 'rain72', label: '72-hour rainfall', value: round(win.rain72, 1), unit: 'mm', score: ramp(win.rain72, 0, 320), weight: 0.3, kind: 'forecast', source: src.syntheticForecast, note: 'Accumulated rainfall proxy.' }),
+    makeFactor({ key: 'rain24', label: '24-hour rainfall', value: round(win.rain24, 1), unit: 'mm', score: ramp(win.rain24, 0, 160), weight: 0.2, kind: 'forecast', source: src.syntheticForecast, note: 'Short-duration trigger proxy.' }),
+    makeFactor({ key: 'soil', label: 'Soil moisture', value: round(c.soilMoisture * 100, 0), unit: '% saturation', score: ramp(c.soilMoisture, 0.2, 0.95), weight: 0.2, kind: 'estimate', source: src.derived, group: 'Hydrological', note: 'Antecedent moisture proxy.' }),
+    makeFactor({ key: 'slope', label: 'Terrain / slope proxy', value: location.elevation, unit: 'm elevation', score: slopeScore, weight: 0.15, kind: 'estimate', source: src.derived, group: 'Terrain', note: 'Elevation is a weak proxy for slope; no DEM or slope-stability model.' }),
+    makeFactor({ key: 'geology', label: 'Geology / land use', value: null, score: null, weight: 0.15, kind: 'unavailable', source: src.unavailable, group: 'Terrain', note: 'No geological survey or land-use layer connected.' }),
   ]
 }
 
-function wildfireFactors(weather, location, win) {
-  const c = weather.current
+function wildfireFactors(weather, location, win, src) {
+  const c = weather.current || {}
   return [
-    makeFactor({ key: 'temp', label: 'Temperature', value: c.tempC, unit: '°C', score: ramp(c.tempC, 24, 46), weight: 0.2, kind: 'observation', source: SOURCE.synthetic, note: 'Synthetic air temperature.' }),
-    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 85, 15), weight: 0.26, kind: 'observation', source: SOURCE.synthetic, note: 'Lower humidity increases the score.' }),
-    makeFactor({ key: 'wind', label: 'Wind speed', value: c.windKph, unit: 'km/h', score: ramp(c.windKph, 5, 60), weight: 0.2, kind: 'observation', source: SOURCE.synthetic, note: 'Wind-driven spread potential.' }),
-    makeFactor({ key: 'dryDays', label: '7-day rainfall deficit', value: round(win.rain7d, 1), unit: 'mm', score: ramp(win.rain7d, 35, 0), weight: 0.16, kind: 'forecast', source: SOURCE.syntheticForecast, group: 'Land surface', note: 'Lower accumulated rainfall increases the score.' }),
-    makeFactor({ key: 'dryness', label: 'Soil dryness proxy', value: round((1 - c.soilMoisture) * 100, 0), unit: '% dry proxy', score: ramp(1 - c.soilMoisture, 0.15, 0.85), weight: 0.12, kind: 'estimate', source: SOURCE.derived, group: 'Land surface', note: 'Not equivalent to dead fuel moisture.' }),
-    makeFactor({ key: 'fuel', label: 'Fuel moisture / load', value: null, score: null, weight: 0.06, kind: 'unavailable', source: SOURCE.unavailable, group: 'Land surface', note: 'No vegetation or fuel-moisture dataset connected.' }),
+    makeFactor({ key: 'temp', label: 'Temperature', value: c.tempC, unit: '°C', score: ramp(c.tempC, 24, 46), weight: 0.2, kind: 'observation', source: src.synthetic, note: 'Synthetic air temperature.' }),
+    makeFactor({ key: 'humidity', label: 'Relative humidity', value: c.humidityPct, unit: '%', score: ramp(c.humidityPct, 85, 15), weight: 0.26, kind: 'observation', source: src.synthetic, note: 'Lower humidity increases the score.' }),
+    makeFactor({ key: 'wind', label: 'Wind speed', value: c.windKph, unit: 'km/h', score: ramp(c.windKph, 5, 60), weight: 0.2, kind: 'observation', source: src.synthetic, note: 'Wind-driven spread potential.' }),
+    makeFactor({ key: 'dryDays', label: '7-day rainfall deficit', value: round(win.rain7d, 1), unit: 'mm', score: ramp(win.rain7d, 35, 0), weight: 0.16, kind: 'forecast', source: src.syntheticForecast, group: 'Land surface', note: 'Lower accumulated rainfall increases the score.' }),
+    makeFactor({ key: 'dryness', label: 'Soil dryness proxy', value: round(scaled(dryProxy(c.soilMoisture), 100), 0), unit: '% dry proxy', score: ramp(dryProxy(c.soilMoisture), 0.15, 0.85), weight: 0.12, kind: 'estimate', source: src.derived, group: 'Land surface', note: 'Not equivalent to dead fuel moisture.' }),
+    makeFactor({ key: 'fuel', label: 'Fuel moisture / load', value: null, score: null, weight: 0.06, kind: 'unavailable', source: src.unavailable, group: 'Land surface', note: 'No vegetation or fuel-moisture dataset connected.' }),
   ]
 }
 
@@ -191,8 +236,13 @@ function headlineFor(hazard, level) {
 export function computeHazardRisk(hazardId, weather, location, now = new Date()) {
   const hazard = HAZARDS.find((h) => h.id === hazardId) || HAZARDS[0]
   if (!weather) return null
+  const live = weather.meta?.dataMode === 'live' && !weather.meta?.isSynthetic
+  const src = sourcesFor(weather)
   const win = getWindows(weather)
-  const factors = FACTOR_BUILDERS[hazard.id](weather, location, win)
+  const factors = FACTOR_BUILDERS[hazard.id](weather, location, win, src).map((f) => ({
+    ...f,
+    note: relabelNote(f.note, live),
+  }))
 
   const available = factors.filter((f) => f.available)
   const coverage = available.reduce((a, f) => a + f.weight, 0)

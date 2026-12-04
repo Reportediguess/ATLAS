@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Award,
   BadgeCheck,
@@ -39,6 +39,7 @@ import { Avatar } from '../components/ui/Avatar'
 import { AtlasMap } from '../components/map/AtlasMap'
 import { useAuth } from '../context/AuthContext'
 import { useRequests } from '../context/RequestsContext'
+import { useInbox } from '../context/InboxContext'
 import { useLocation } from '../context/LocationContext'
 import { useToast } from '../context/ToastContext'
 import {
@@ -68,6 +69,15 @@ const STATUS_FLOW = [
   { value: 'on_scene', label: 'On scene', icon: MapPin },
   { value: 'completed', label: 'Completed', icon: CheckCircle2 },
 ]
+
+const SOS_INBOX_STATUS = {
+  received: { label: 'Received', tone: 'amber' },
+  accepted: { label: 'Accepted', tone: 'cyan' },
+  acknowledged: { label: 'Acknowledged', tone: 'cyan' },
+  en_route: { label: 'En route', tone: 'blue' },
+  on_scene: { label: 'On scene', tone: 'blue' },
+  completed: { label: 'Completed', tone: 'green' },
+}
 
 function AvailabilityPill({ value }) {
   const meta = AVAILABILITY_META[value] || AVAILABILITY_META.offline
@@ -125,11 +135,19 @@ function RequestCard({ request, onOpen, footer }) {
 export default function Volunteers() {
   const { user, isVolunteer } = useAuth()
   const { myRequests, volunteerQueue, completedByMe, createRequest, acceptRequest, declineRequest, updateStatus, cancelRequest, source, loading, reload } = useRequests()
+  const { inbox, openCount: inboxOpen, loading: inboxLoading, lastPolledAt, refresh: refreshInbox, accept: acceptSos, decline: declineSos, acknowledge: acknowledgeSos, updateStatus: updateSosStatus } = useInbox()
   const { location } = useLocation()
   const { push } = useToast()
+  const [searchParams] = useSearchParams()
 
   const isVolunteerDesk = Boolean(isVolunteer)
-  const [tab, setTab] = useState(isVolunteerDesk ? 'desk' : 'network')
+  const requestedTab = searchParams.get('tab')
+  const [tab, setTab] = useState(isVolunteerDesk ? (requestedTab === 'inbox' ? 'inbox' : 'desk') : 'network')
+
+  useEffect(() => {
+    if (isVolunteerDesk && requestedTab) setTab(requestedTab)
+  }, [requestedTab, isVolunteerDesk])
+
   const [query, setQuery] = useState('')
   const [skill, setSkill] = useState('All')
   const [availability, setAvailability] = useState('All')
@@ -195,6 +213,22 @@ export default function Volunteers() {
     }
   }
 
+  const withSosBusy = async (id, fn, successTitle) => {
+    setBusyId(id)
+    try {
+      await fn()
+      push({
+        title: successTitle,
+        message: 'This is an in-app demonstration update. No SMS, push, email or telephone call was sent.',
+        type: 'success',
+      })
+    } catch (error) {
+      push({ title: 'SOS action could not be completed', message: error.message, type: 'error' })
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   const submitRequest = async (e) => {
     e.preventDefault()
     if (!form.need.trim()) {
@@ -232,6 +266,7 @@ export default function Volunteers() {
 
   const tabs = isVolunteerDesk
     ? [
+        { value: 'inbox', label: 'SOS inbox', icon: Siren, count: inboxOpen },
         { value: 'desk', label: 'Volunteer desk', icon: HandHeart, count: queueOpen },
         { value: 'network', label: 'Network map', icon: Users },
         { value: 'requests', label: 'My assignments', icon: ClipboardList, count: completedByMe.length },
@@ -249,13 +284,14 @@ export default function Volunteers() {
         title={isVolunteerDesk ? 'Volunteer desk' : 'Volunteer network'}
         description={
           isVolunteerDesk
-            ? `Welcome ${user?.name?.split(' ')[0] || 'volunteer'}. Review demonstration requests, update status and manage your availability. This portal never dispatches anyone.`
+            ? `Welcome ${user?.name?.split(' ')[0] || 'volunteer'}. Review matched SOS and assistance requests, accept or decline them, and post status updates. The inbox refreshes in-app every 20 seconds. No push, SMS or email is sent.`
             : 'Explore verified community volunteers near the selected location and track your own assistance requests. All profiles and matches are fictional demonstration data.'
         }
         tags={
           <>
             <DataTag kind="demo" />
             <Badge tone={isVolunteerDesk ? 'green' : 'cyan'} dot>{isVolunteerDesk ? 'Volunteer portal' : 'Community portal'}</Badge>
+            {isVolunteerDesk && <Badge tone="cyan" dot>In-app polling</Badge>}
             {source === 'server' ? <Badge tone="green">Backend connected</Badge> : <Badge tone="amber">Local workspace</Badge>}
           </>
         }
@@ -266,7 +302,7 @@ export default function Volunteers() {
                 Request assistance
               </Button>
             )}
-            <Button size="sm" variant="secondary" icon={RefreshCw} loading={loading} onClick={reload}>
+            <Button size="sm" variant="secondary" icon={RefreshCw} loading={loading || inboxLoading} onClick={() => { reload(); refreshInbox() }}>
               Refresh
             </Button>
           </>
@@ -275,9 +311,9 @@ export default function Volunteers() {
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <KpiTile
-          label={isVolunteerDesk ? 'Queue ahead of you' : 'Verified volunteers'}
-          value={isVolunteerDesk ? queueOpen : verifiedCount}
-          unit={isVolunteerDesk ? 'open requests' : `of ${DEMO_VOLUNTEERS.length} samples`}
+          label={isVolunteerDesk ? 'Inbox + queue' : 'Verified volunteers'}
+          value={isVolunteerDesk ? inboxOpen + queueOpen : verifiedCount}
+          unit={isVolunteerDesk ? 'actionable requests' : `of ${DEMO_VOLUNTEERS.length} samples`}
           icon={isVolunteerDesk ? ClipboardList : BadgeCheck}
           tone="cyan"
           sub="Demonstration records only"
@@ -340,7 +376,7 @@ export default function Volunteers() {
               />
             </div>
             <p className="border-t border-white/[0.055] px-3 py-2 text-[8.5px] leading-relaxed text-atlas-faint">
-              No volunteer is tracked. Locations are city centroids from the demonstration directory. Base map © OpenStreetMap contributors · © CARTO.
+              No volunteer is tracked. Locations are city centroids from the demonstration directory. Base map © OpenStreetMap contributors.
             </p>
           </Panel>
 
@@ -462,6 +498,191 @@ export default function Volunteers() {
               </div>
             )}
           </Panel>
+        </div>
+      )}
+
+      {tab === 'inbox' && (
+        <div className="mt-3 grid gap-3 xl:grid-cols-12">
+          <div className="space-y-3 xl:col-span-8">
+            <Panel>
+              <PanelHeader
+                title="Matched SOS inbox"
+                eyebrow="Verified volunteers only"
+                icon={Siren}
+                tag={<DataTag kind="demo" />}
+                description="Only verified, available volunteers whose training and area match a request see it here. Approximate area only until you are assigned and the requester consents to location sharing."
+                actions={<Badge tone={inboxOpen ? 'amber' : 'green'} dot>{inboxOpen} actionable</Badge>}
+              />
+              {inbox.length === 0 ? (
+                <EmptyState
+                  icon={ShieldCheck}
+                  title="No matched SOS right now"
+                  description="New requests appear through in-app polling every 20 seconds. Nothing is delivered by SMS, browser push, email or telephone."
+                  compact
+                />
+              ) : (
+                <div className="space-y-2 p-3">
+                  {inbox.map((item) => {
+                    const meta = SOS_INBOX_STATUS[item.status] || SOS_INBOX_STATUS.received
+                    return (
+                      <div key={item.id} className={cn('rounded-xl border bg-[#07111f]/70 p-3', item.assignedToMe ? 'border-atlas-cyan/30' : 'border-white/[0.07]')}>
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            <span className={cn('mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg border', item.assignedToMe ? 'border-atlas-cyan/25 bg-atlas-cyan/[0.07] text-atlas-cyan' : 'border-atlas-red/25 bg-atlas-red/[0.07] text-atlas-red')}>
+                              <Siren size={15} />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-[12px] font-semibold text-slate-100">
+                                  {item.hazardType} · {item.people} {item.people === 1 ? 'person' : 'people'}
+                                </h3>
+                                <Badge tone={meta.tone} dot>{meta.label}</Badge>
+                                <Badge tone={item.severity === 'critical' ? 'red' : 'muted'}>{item.severity}</Badge>
+                                {item.assignedToMe && <Badge tone="cyan">Assigned to you</Badge>}
+                              </div>
+                              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[8.5px] text-atlas-faint">
+                                <span className="flex items-center gap-1"><Clock3 size={9} /> Requested {relativeTime(item.requestTime)}</span>
+                                <span className="flex items-center gap-1"><MapPin size={9} /> {item.area}</span>
+                                {item.distanceKm != null && <span>{item.distanceKm} km approx.</span>}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="mono text-[8.5px] text-atlas-faint">{fmtDateTime(item.requestTime)}</span>
+                        </div>
+
+                        <p className="mt-2 text-[10.5px] leading-relaxed text-atlas-muted">{item.need || 'No written description provided.'}</p>
+
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="text-[8.5px] text-atlas-faint">Match:</span>
+                          <span className="rounded border border-atlas-cyan/15 bg-atlas-cyan/[0.05] px-1.5 py-0.5 text-[8px] text-atlas-cyan/90">{item.matchReason}</span>
+                          {(item.skillsRelevant || []).map((skill) => (
+                            <span key={skill} className="rounded border border-white/[0.07] bg-white/[0.03] px-1.5 py-0.5 text-[8px] text-atlas-muted">{skill}</span>
+                          ))}
+                        </div>
+
+                        {item.approximate ? (
+                          <p className="mt-2 rounded-md border border-atlas-amber/20 bg-atlas-amber/[0.04] px-2 py-1 text-[8.5px] leading-relaxed text-[#e0b370]">
+                            Privacy: precise coordinates and contact details stay hidden until you are assigned and the requester consents to location sharing. Use the approximate area to decide whether to accept.
+                          </p>
+                        ) : (
+                          <div className="mt-2 grid gap-1.5 rounded-md border border-atlas-cyan/15 bg-atlas-cyan/[0.035] px-2 py-1.5 text-[8.5px] text-atlas-cyan/90 sm:grid-cols-2">
+                            <span>Location: {item.locationName}</span>
+                            <span>Consent: location sharing given</span>
+                            <span>Contact: {item.contactName || 'Requester'}</span>
+                            <span>Phone: {item.contactPhone || 'Not provided'}</span>
+                            {item.lat != null && <span className="mono sm:col-span-2">Coordinates: {Number(item.lat).toFixed(4)}, {Number(item.lon).toFixed(4)}</span>}
+                          </div>
+                        )}
+
+                        <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5 border-t border-white/[0.05] pt-2">
+                          {item.canAccept && (
+                            <>
+                              <Button
+                                size="xs"
+                                variant="primary"
+                                icon={CheckCircle2}
+                                loading={busyId === item.id}
+                                onClick={() => withSosBusy(item.id, () => acceptSos(item.id), 'SOS accepted — details unlocked')}
+                              >
+                                Accept
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                icon={XCircle}
+                                loading={busyId === item.id}
+                                onClick={() => withSosBusy(item.id, () => declineSos(item.id), 'SOS removed from your inbox')}
+                              >
+                                Decline
+                              </Button>
+                            </>
+                          )}
+                          {item.assignedToMe && (
+                            <>
+                              {item.status !== 'acknowledged' && (
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  icon={ShieldCheck}
+                                  loading={busyId === item.id}
+                                  onClick={() => withSosBusy(item.id, () => acknowledgeSos(item.id), 'SOS acknowledged')}
+                                >
+                                  Acknowledge
+                                </Button>
+                              )}
+                              {['accepted', 'acknowledged'].includes(item.status) && (
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  icon={Navigation}
+                                  loading={busyId === item.id}
+                                  onClick={() => withSosBusy(item.id, () => updateSosStatus(item.id, 'en_route', 'Volunteer reports they are en route.'), 'Status set to en route')}
+                                >
+                                  En route
+                                </Button>
+                              )}
+                              {item.status === 'en_route' && (
+                                <Button
+                                  size="xs"
+                                  variant="secondary"
+                                  icon={MapPin}
+                                  loading={busyId === item.id}
+                                  onClick={() => withSosBusy(item.id, () => updateSosStatus(item.id, 'on_scene', 'Volunteer reports they are on scene.'), 'Status set to on scene')}
+                                >
+                                  On scene
+                                </Button>
+                              )}
+                              {['en_route', 'on_scene'].includes(item.status) && (
+                                <Button
+                                  size="xs"
+                                  variant="success"
+                                  icon={CheckCircle2}
+                                  loading={busyId === item.id}
+                                  onClick={() => withSosBusy(item.id, () => updateSosStatus(item.id, 'completed', 'Volunteer marked the assistance complete.'), 'SOS marked complete')}
+                                >
+                                  Complete
+                                </Button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+              <div className="border-t border-white/[0.055] px-3 py-2">
+                <p className="text-[8.5px] leading-relaxed text-atlas-faint">
+                  Accepting changes a demonstration record and unlocks consent-based details. It does not dispatch a team,
+                  contact an emergency service or guarantee that help reaches the requester.
+                </p>
+              </div>
+            </Panel>
+          </div>
+
+          <div className="space-y-3 xl:col-span-4">
+            <Panel>
+              <PanelHeader title="Inbox behaviour" eyebrow="Polling & privacy" icon={Radio} dense />
+              <div className="space-y-2 p-3 text-[9.5px] leading-relaxed text-atlas-muted">
+                <p>Only volunteers with a verified profile and available status are matched. Pending, suspended, offline and busy profiles are excluded.</p>
+                <p>Requests are matched by response area plus relevant training for the disaster category. Declining a request removes it from your inbox and prevents automatic re-matching.</p>
+                <p>Before assignment you see the approximate area only. Precise coordinates and contact details require assignment and the requester&apos;s separate consent.</p>
+                <p className="text-atlas-faint">Last in-app poll: {lastPolledAt ? relativeTime(lastPolledAt) : 'not yet'} · refresh interval 20s</p>
+              </div>
+            </Panel>
+            <InfoNote variant="danger" title="Not an emergency service">
+              In-app polling is not a paging system. No SMS, browser push, email or telephone call is sent. In immediate
+              danger, call <a href="tel:112" className="text-atlas-cyan underline">112</a>.
+            </InfoNote>
+            <Panel className="p-3">
+              <p className="label-xs mb-1.5">Your eligibility</p>
+              <div className="flex flex-wrap gap-1.5">
+                <Badge tone={me?.verification === 'verified' ? 'green' : 'amber'} dot>{me?.verification || 'Unknown'} profile</Badge>
+                <Badge tone={me?.availability === 'available' ? 'green' : 'amber'} dot>{me?.availability || 'Unknown'} availability</Badge>
+                <Badge tone="cyan">{me?.responseRadiusKm ?? 30} km radius</Badge>
+              </div>
+            </Panel>
+          </div>
         </div>
       )}
 

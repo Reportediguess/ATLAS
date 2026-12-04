@@ -235,6 +235,13 @@
   outline: none;
 }
 
+/* OpenStreetMap's standard raster tiles are light. Invert + hue-rotate keeps
+   the dark command-centre theme with a key-free provider; only the tile images
+   are filtered, so controls, markers and tooltips keep their design. */
+.atlas-osm-tiles {
+  filter: invert(1) hue-rotate(180deg) brightness(0.82) contrast(0.94) saturate(0.7);
+}
+
 .leaflet-control-attribution {
   background: rgba(4, 8, 15, 0.75) !important;
   color: #6b7f9e !important;

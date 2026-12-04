@@ -101,12 +101,83 @@ CREATE TABLE IF NOT EXISTS sos (
     received_at TEXT NOT NULL,
     acknowledged_at TEXT,
     acknowledged_by TEXT,
+    assigned_volunteer_id TEXT,
+    assigned_volunteer_name TEXT,
+    accepted_at TEXT,
+    updated_at TEXT,
     UNIQUE (client_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_sos_user ON sos(user_id);
 CREATE INDEX IF NOT EXISTS idx_sos_status ON sos(status);
+
+/* A volunteer's response to a specific SOS. Prevents re-notifying someone who
+   already declined and records the operational decision trail. */
+CREATE TABLE IF NOT EXISTS sos_responses (
+    sos_id TEXT NOT NULL,
+    volunteer_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    note TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (sos_id, volunteer_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_sos_responses_volunteer ON sos_responses(volunteer_id);
+
+/* In-app notifications only. No browser push, SMS, email or telephone provider
+   is configured by this demonstration, so nothing here leaves the app. */
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    volunteer_id TEXT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    body TEXT NOT NULL,
+    ref_type TEXT,
+    ref_id TEXT,
+    href TEXT,
+    read_at TEXT,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_notifications_unread ON notifications(user_id, read_at);
+
+/* Assistant usage counters. Only counts, engine and timing are stored — never
+   the message text or retrieved passages. This keeps emergency content out of
+   the assistant audit trail. */
+CREATE TABLE IF NOT EXISTS ai_usage (
+    user_id TEXT NOT NULL,
+    day TEXT NOT NULL,
+    requests INTEGER NOT NULL DEFAULT 0,
+    tokens INTEGER NOT NULL DEFAULT 0,
+    last_request_at TEXT,
+    PRIMARY KEY (user_id, day)
+);
+
+CREATE TABLE IF NOT EXISTS ai_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    model TEXT DEFAULT '',
+    duration_ms INTEGER DEFAULT 0,
+    ok INTEGER DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_events_user_time ON ai_events(user_id, created_at);
 """
+
+
+# Columns added after the first release. SQLite cannot add a column with a
+# non-constant default, so these are plain nullable TEXT columns.
+SOS_MIGRATION_COLUMNS = {
+    "assigned_volunteer_id": "TEXT",
+    "assigned_volunteer_name": "TEXT",
+    "accepted_at": "TEXT",
+    "updated_at": "TEXT",
+}
 
 
 def connect() -> sqlite3.Connection:
@@ -144,9 +215,19 @@ def init_db() -> None:
 
     with db_session() as conn:
         conn.executescript(SCHEMA)
+        migrate_schema(conn)
         count = conn.execute("SELECT COUNT(*) AS n FROM users").fetchone()["n"]
         if count == 0:
             seed_database(conn)
+
+
+def migrate_schema(conn: sqlite3.Connection) -> None:
+    """Bring an existing SQLite file forward without deleting demo data."""
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(sos)").fetchall()}
+    for column, kind in SOS_MIGRATION_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE sos ADD COLUMN {column} {kind}")
+    conn.execute("UPDATE sos SET updated_at = COALESCE(updated_at, received_at)")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

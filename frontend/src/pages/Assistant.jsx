@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Database,
   History,
   Languages,
   MessageSquarePlus,
@@ -12,10 +13,13 @@ import {
   RotateCcw,
   ShieldAlert,
   Sparkles,
+  Square,
   Trash2,
   TriangleAlert,
   User,
   Waves,
+  WifiOff,
+  Wrench,
   X,
 } from 'lucide-react'
 import { PageHeader } from '../components/ui/PageHeader'
@@ -26,6 +30,7 @@ import { ConfirmDialog } from '../components/ui/Modal'
 import { SegmentedField } from '../components/ui/Form'
 import { InfoNote } from '../components/ui/EmptyState'
 import { AtlasMark } from '../components/ui/AtlasLogo'
+import { Markdown } from '../components/ai/Markdown'
 import { useChat } from '../context/ChatContext'
 import { useData } from '../context/DataContext'
 import { useLocation } from '../context/LocationContext'
@@ -35,23 +40,27 @@ import { cn, copyText, relativeTime } from '../lib/utils'
 
 const PROMPTS_EN = [
   'Why is flood risk elevated here?',
-  'Explain this risk assessment',
-  'Compare rainfall with historical events',
+  'Explain photosynthesis simply',
+  'What is 12.5% of 240?',
+  'Write a Python function to reverse a string',
+  'What happened in the 1999 Odisha cyclone?',
   'What precautions should I take during a cyclone?',
-  'What does this wind speed indicate?',
   'How does the SOS module behave offline?',
+  'Compare rainfall with historical events',
 ]
 
 const PROMPTS_HI = [
   'यहाँ बाढ़ का जोखिम क्यों बढ़ा है?',
-  'इस जोखिम आकलन को समझाएं',
-  'बारिश की ऐतिहासिक घटनाओं से तुलना करें',
+  'प्रकाश संश्लेषण सरल भाषा में समझाएं',
+  '240 का 12.5% कितना है?',
+  'स्ट्रिंग उलटने का Python फ़ंक्शन लिखें',
+  '1999 ओडिशा चक्रवात में क्या हुआ था?',
   'चक्रवात में क्या सावधानियाँ रखें?',
-  'हवा की गति का क्या अर्थ है?',
   'ऑफ़लाइन SOS कैसे काम करता है?',
+  'बारिश की ऐतिहासिक घटनाओं से तुलना करें',
 ]
 
-function Message({ message, onSuggestion, onCopy, copiedId }) {
+function Message({ message, onSuggestion, onCopy, onRegenerate, copiedId, isLast }) {
   const isUser = message.role === 'user'
   return (
     <div className={cn('flex gap-2.5', isUser ? 'justify-end' : 'justify-start')}>
@@ -67,15 +76,20 @@ function Message({ message, onSuggestion, onCopy, copiedId }) {
             isUser ? 'border-atlas-blue/25 bg-atlas-blue/[0.12]' : 'border-white/[0.07] bg-[#07111f]/85',
           )}
         >
-          <p className="whitespace-pre-line text-[11.5px] leading-relaxed text-slate-200">{message.content}</p>
+          {isUser ? (
+            <p className="whitespace-pre-line text-[11.5px] leading-relaxed text-slate-200">{message.content}</p>
+          ) : (
+            <Markdown text={message.content} streaming={Boolean(message.streaming)} />
+          )}
         </div>
         {!isUser && (
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
             <span className="flex items-center gap-1 text-[8px] text-atlas-faint">
-              <Bot size={9} /> {message.engineLabel || (message.isGenerative ? 'Generative model' : 'Rule-based assistant')}
+              <Bot size={9} /> {message.engineLabel || (message.isGenerative ? 'Generative model' : 'Offline knowledge mode')}
             </span>
-            {message.usedFallback && <Badge tone="amber">Local fallback</Badge>}
-            {message.isGenerative ? <Badge tone="violet">Generative</Badge> : <Badge tone="muted">Not generative AI</Badge>}
+            {message.usedFallback && <Badge tone="amber">Fallback</Badge>}
+            {message.isGenerative ? <Badge tone="violet">Generative</Badge> : <Badge tone="muted">Not a language model</Badge>}
+            {message.stopped && <Badge tone="amber">Stopped</Badge>}
             <button
               onClick={() => onCopy(message)}
               className="rounded p-0.5 text-atlas-faint transition-colors hover:text-atlas-cyan"
@@ -83,6 +97,36 @@ function Message({ message, onSuggestion, onCopy, copiedId }) {
             >
               {copiedId === message.id ? <Check size={10} /> : <Copy size={10} />}
             </button>
+            {onRegenerate && isLast && !message.streaming && (
+              <button
+                onClick={() => onRegenerate(message)}
+                className="flex items-center gap-0.5 rounded p-0.5 text-[8px] text-atlas-faint transition-colors hover:text-atlas-cyan"
+                aria-label="Regenerate response"
+              >
+                <RotateCcw size={9} /> Regenerate
+              </button>
+            )}
+          </div>
+        )}
+        {!isUser && message.sources?.length > 0 && (
+          <div className="mt-1 flex flex-wrap gap-1">
+            {message.sources.slice(0, 4).map((source, index) => (
+              <span
+                key={`${source.name}-${index}`}
+                className="flex items-center gap-0.5 rounded-full border border-white/[0.07] bg-white/[0.02] px-1.5 py-0.5 text-[8px] text-atlas-faint"
+                title={source.url || source.name}
+              >
+                <Database size={7} /> {source.name}
+              </span>
+            ))}
+          </div>
+        )}
+        {!isUser && message.toolsUsed?.length > 0 && (
+          <div className="mt-1 flex flex-wrap items-center gap-1 text-[8px] text-atlas-faint">
+            <Wrench size={8} />
+            {message.toolsUsed.slice(-4).map((tool, index) => (
+              <span key={`${tool}-${index}`} className="rounded bg-white/[0.03] px-1 py-0.5">{tool}</span>
+            ))}
           </div>
         )}
         {!isUser && message.suggestions?.length > 0 && (
@@ -113,7 +157,25 @@ function Message({ message, onSuggestion, onCopy, copiedId }) {
 }
 
 export default function Assistant() {
-  const { messages, send, pending, startNew, conversations, activeId, selectConversation, deleteConversation, clearAll, lastEngine, buildContext } = useChat()
+  const {
+    messages,
+    send,
+    pending,
+    stop,
+    regenerate,
+    retry,
+    error,
+    engineStatus,
+    online,
+    startNew,
+    conversations,
+    activeId,
+    selectConversation,
+    deleteConversation,
+    clearAll,
+    lastEngine,
+    buildContext,
+  } = useChat()
   const { weather, risks, alerts, topRisk, dataMode, connection } = useData()
   const { location } = useLocation()
   const { isHindi, setLanguage } = useSettings()
@@ -125,10 +187,12 @@ export default function Assistant() {
   const scroller = useRef(null)
   const prompts = isHindi ? PROMPTS_HI : PROMPTS_EN
 
+  const lastMessageContent = messages[messages.length - 1]?.content
+
   useEffect(() => {
     const el = scroller.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, pending])
+  }, [messages.length, lastMessageContent, pending])
 
   const canSend = input.trim().length > 0 && !pending
 
@@ -162,6 +226,7 @@ export default function Assistant() {
 
   const engine = lastEngine || null
   const activeConversation = conversations.find((c) => c.id === activeId) || null
+  const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id
 
   const contextItems = useMemo(
     () => [
@@ -169,8 +234,14 @@ export default function Assistant() {
       { label: 'Weather', value: weather?.current ? `${weather.current.tempC} °C · ${weather.current.rainfallMm} mm · ${weather.current.condition}` : 'Loading…', icon: Sparkles },
       { label: 'Top index', value: topRisk ? `${topRisk.hazardLabel} ${topRisk.index}/100` : 'Computing…', icon: ShieldAlert },
       { label: 'Bulletins', value: `${alerts.length} sample`, icon: TriangleAlert },
+      {
+        label: 'Engine',
+        value: engineStatus?.isGenerative ? `Model · ${engineStatus.model || 'configured'}` : online ? 'Offline knowledge' : 'Offline · no network',
+        icon: Bot,
+      },
+      { label: 'Knowledge', value: `${engineStatus?.knowledge?.chunks || 0} chunks · ${engineStatus?.toolCount || 0} tools`, icon: Database },
     ],
-    [location, weather, topRisk, alerts.length],
+    [location, weather, topRisk, alerts.length, engineStatus, online],
   )
 
   return (
@@ -182,7 +253,7 @@ export default function Assistant() {
         tags={
           <>
             <Badge tone={engine?.isGenerative ? 'violet' : 'cyan'} dot>
-              {engine ? engine.engineLabel : 'Rule-based demo engine'}
+              {engine?.engineLabel || engineStatus?.engineLabel || 'Offline knowledge mode'}
             </Badge>
             <DataTag kind="demo" />
             <Badge tone="amber">Not official advice</Badge>
@@ -222,6 +293,31 @@ export default function Assistant() {
             dense
           />
 
+          {(!online || engineStatus?.offlineMode) && (
+            <div className="flex items-start gap-2 border-b border-atlas-amber/15 bg-atlas-amber/[0.06] px-3 py-2">
+              <WifiOff size={12} className="mt-0.5 shrink-0 text-atlas-amber" />
+              <p className="text-[9px] leading-relaxed text-atlas-amber/90">
+                {!online
+                  ? 'You are offline. ATLAS can still use bundled guidance and the last dashboard data, but cannot reach a model.'
+                  : engineStatus?.reachable === false
+                    ? 'The assistant backend is unreachable. Answers fall back to local rules and bundled guidance until it reconnects.'
+                    : 'Offline knowledge mode: no generative model is configured on the backend. Answers come from bundled guidance, the dashboard context and a local calculator — never presented as a language-model answer.'}
+              </p>
+            </div>
+          )}
+
+          {error && (
+            <div className="flex items-start gap-2 border-b border-atlas-red/20 bg-atlas-red/[0.06] px-3 py-2">
+              <TriangleAlert size={12} className="mt-0.5 shrink-0 text-atlas-red" />
+              <p className="flex-1 text-[9px] leading-relaxed text-atlas-red/90">{error.message}</p>
+              {error.canRetry && (
+                <button onClick={retry} className="flex items-center gap-0.5 text-[8.5px] font-medium text-atlas-red hover:underline">
+                  <RotateCcw size={9} /> Retry
+                </button>
+              )}
+            </div>
+          )}
+
           <div ref={scroller} className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 sm:p-4" aria-live="polite">
             {messages.length === 0 && (
               <div className="flex h-full flex-col items-center justify-center py-6 text-center">
@@ -230,7 +326,7 @@ export default function Assistant() {
                 </span>
                 <h2 className="mt-3 text-[15px] font-semibold text-white">What would you like to understand?</h2>
                 <p className="mt-1 max-w-md text-[10.5px] leading-relaxed text-atlas-muted">
-                  Ask about the weather on screen, a hazard index, historical context or offline safety steps. Answers are generated from a deterministic rule set over the current demonstration data — not a live generative model unless the backend reports one.
+                  Ask about science, maths, history, programming or everyday questions — or about the weather on screen, a hazard index, historical context and preparedness. ATLAS uses a configured model when available, otherwise a clearly labelled offline knowledge mode.
                 </p>
                 <div className="mt-4 grid w-full max-w-lg gap-1.5 sm:grid-cols-2">
                   {prompts.map((p) => (
@@ -248,10 +344,18 @@ export default function Assistant() {
             )}
 
             {messages.map((m) => (
-              <Message key={m.id} message={m} onSuggestion={submit} onCopy={copy} copiedId={copiedId} />
+              <Message
+                key={m.id}
+                message={m}
+                onSuggestion={submit}
+                onCopy={copy}
+                onRegenerate={regenerate}
+                copiedId={copiedId}
+                isLast={m.id === lastAssistantId}
+              />
             ))}
 
-            {pending && (
+            {pending && !messages.some((m) => m.streaming) && (
               <div className="flex gap-2.5">
                 <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg border border-atlas-cyan/20 bg-atlas-cyan/[0.07]">
                   <AtlasMark size={16} />
@@ -262,7 +366,9 @@ export default function Assistant() {
                     <span className="h-1 w-1 animate-bounce rounded-full bg-atlas-cyan [animation-delay:120ms]" />
                     <span className="h-1 w-1 animate-bounce rounded-full bg-atlas-cyan [animation-delay:240ms]" />
                   </span>
-                  <span className="text-[10px] text-atlas-muted">Consulting the demonstration context…</span>
+                  <span className="text-[10px] text-atlas-muted">
+                    {engineStatus?.isGenerative ? 'Consulting the model and ATLAS tools…' : 'Searching bundled guidance and dashboard context…'}
+                  </span>
                 </div>
               </div>
             )}
@@ -275,22 +381,33 @@ export default function Assistant() {
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={onKeyDown}
                 rows={2}
-                maxLength={1200}
-                placeholder={isHindi ? 'मौसम, जोखिम या सुरक्षा के बारे में पूछें…' : 'Ask about weather, risk, history or safety…'}
+                maxLength={4000}
+                placeholder={isHindi ? 'मौसम, विज्ञान, गणित, इतिहास या तैयारी के बारे में पूछें…' : 'Ask about weather, science, maths, history, code or preparedness…'}
                 className="max-h-32 min-h-[44px] flex-1 resize-none bg-transparent px-2 py-1.5 text-[12px] leading-relaxed text-slate-100 placeholder:text-atlas-faint focus:outline-none"
                 aria-label="Message the ATLAS assistant"
               />
-              <Button
-                size="sm"
-                variant="primary"
-                icon={ArrowUp}
-                onClick={() => submit()}
-                disabled={!canSend}
-                loading={pending}
-                className="mb-0.5"
-              >
-                Send
-              </Button>
+              {pending ? (
+                <Button
+                  size="sm"
+                  variant="danger"
+                  icon={Square}
+                  onClick={stop}
+                  className="mb-0.5"
+                >
+                  Stop
+                </Button>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="primary"
+                  icon={ArrowUp}
+                  onClick={() => submit()}
+                  disabled={!canSend}
+                  className="mb-0.5"
+                >
+                  Send
+                </Button>
+              )}
             </div>
             <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5 px-1">
               <p className="text-[8.5px] leading-relaxed text-atlas-faint">
@@ -326,16 +443,22 @@ export default function Assistant() {
             <PanelHeader title="Engine disclosure" eyebrow="Be clear about what this is" icon={Bot} dense />
             <div className="space-y-2 p-3 text-[9.5px] leading-relaxed text-atlas-muted">
               <p>
-                <span className="font-semibold text-slate-200">Default:</span> a deterministic rule-based responder over the local demonstration data. It is not a generative AI model.
+                <span className="font-semibold text-slate-200">Current engine:</span>{' '}
+                {engineStatus?.engineLabel || 'Checking…'}
+                {engineStatus?.model ? ` · ${engineStatus.model}` : ''}
               </p>
               <p>
-                <span className="font-semibold text-slate-200">If a backend is configured:</span> the API may connect a generative model. The interface switches the engine label only when the backend reports it, and never hides a rule-based fallback.
+                <span className="font-semibold text-slate-200">Online:</span> a backend-configured OpenAI-compatible model may answer, using retrieval and read-only ATLAS tools. The key never reaches this browser.
+              </p>
+              <p>
+                <span className="font-semibold text-slate-200">Offline:</span> a clearly labelled knowledge mode answers from bundled NDMA/Red Cross summaries, the dashboard context and a safe local calculator. It does not pretend to be a language model.
               </p>
               <p>
                 The assistant does not have live IMD warnings, river gauges or emergency dispatch access. It cannot send an SOS, contact a volunteer or guarantee that anyone will respond.
               </p>
               <div className="flex flex-wrap gap-1 pt-1">
-                <Badge tone="muted">No real embeddings</Badge>
+                <Badge tone="muted">{engineStatus?.knowledge?.chunks || 0} knowledge chunks</Badge>
+                <Badge tone="muted">{engineStatus?.toolCount || 0} tools</Badge>
                 <Badge tone="muted">No live warnings</Badge>
                 <Badge tone="muted">No dispatch</Badge>
               </div>
@@ -392,7 +515,8 @@ export default function Assistant() {
           <Languages size={10} /> Assistant language: {isHindi ? 'हिन्दी' : 'English'} · interface translation is partial
         </p>
         <p className="flex items-center gap-1.5 text-[9px] text-atlas-faint">
-          <RotateCcw size={9} /> Session: {dataMode === 'live' && connection === 'online' ? 'live weather provider' : 'demonstration data'}
+          <Bot size={9} /> Engine: {engineStatus?.engineLabel || 'checking'} ·{' '}
+          {dataMode === 'live' && connection === 'online' ? 'live weather provider' : 'demonstration weather'}
         </p>
       </div>
 

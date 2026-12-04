@@ -129,7 +129,7 @@ export default function Historical() {
             />
           </div>
           <p className="border-t border-white/[0.055] px-3 py-2 text-[9px] leading-relaxed text-atlas-faint">
-            Locations are approximate district/landfall centroids. Base map © OpenStreetMap contributors · © CARTO.
+            Locations are approximate district/landfall centroids. Base map © OpenStreetMap contributors.
           </p>
         </Panel>
 

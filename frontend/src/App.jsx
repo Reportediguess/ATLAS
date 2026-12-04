@@ -7,6 +7,7 @@ import { LocationProvider } from './context/LocationContext'
 import { DataProvider } from './context/DataContext'
 import { RequestsProvider } from './context/RequestsContext'
 import { SosProvider } from './context/SosContext'
+import { InboxProvider } from './context/InboxContext'
 import { ChatProvider } from './context/ChatContext'
 import { UIProvider } from './context/UIContext'
 import { AppShell } from './components/layout/AppShell'
@@ -67,7 +68,8 @@ export default function App() {
             <DataProvider>
               <RequestsProvider>
                 <SosProvider>
-                  <ChatProvider>
+                  <InboxProvider>
+                    <ChatProvider>
                     <UIProvider>
                       <Suspense fallback={<BootScreen label="Loading module…" />}>
                         <Routes>
@@ -110,6 +112,7 @@ export default function App() {
                       </Suspense>
                     </UIProvider>
                   </ChatProvider>
+                  </InboxProvider>
                 </SosProvider>
               </RequestsProvider>
             </DataProvider>

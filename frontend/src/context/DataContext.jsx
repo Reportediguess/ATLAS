@@ -21,7 +21,7 @@ export function DataProvider({ children }) {
   const requestId = useRef(0)
 
   const load = useCallback(
-    async ({ quiet = false } = {}) => {
+    async ({ quiet = false, force = false } = {}) => {
       const id = ++requestId.current
       if (!quiet) setFetching(true)
       setError(null)
@@ -36,13 +36,15 @@ export function DataProvider({ children }) {
       }
 
       try {
-        const data = await api.weather({
+        const params = {
           lat: String(location.lat),
           lon: String(location.lon),
           location_id: location.id,
           name: location.name,
           state: location.state,
-        })
+        }
+        if (force) params.refresh = '1'
+        const data = await api.weather(params)
         if (id !== requestId.current) return
         if (data?.current && data?.hourly?.length) {
           setWeather(data)
@@ -51,7 +53,13 @@ export function DataProvider({ children }) {
           setConnection('online')
           setError(
             data.meta?.dataMode === 'demo'
-              ? { soft: true, message: data.meta?.notice || 'Backend is online, but it is serving demonstration weather (no live provider configured).' }
+              ? {
+                  soft: true,
+                  message: data.meta?.fallbackReason
+                    ? `Live weather was requested but the provider could not be used (${data.meta.fallbackReason}). Showing synthetic demonstration data instead.`
+                    : data.meta?.notice ||
+                      'Backend is online, but it is serving demonstration weather (no live provider configured).',
+                }
               : null,
           )
         }
@@ -97,7 +105,7 @@ export function DataProvider({ children }) {
     if (!alerts.length) setAlerts(DEMO_ALERTS)
   }, [alerts.length])
 
-  const refresh = useCallback(() => load({ quiet: false }), [load])
+  const refresh = useCallback(() => load({ quiet: false, force: true }), [load])
 
   const dataMode = weather?.meta?.dataMode === 'live' ? 'live' : 'demo'
   const topRisk = useMemo(() => (risks.length ? [...risks].sort((a, b) => b.index - a.index)[0] : null), [risks])

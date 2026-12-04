@@ -15,3 +15,14 @@ ReactDOM.createRoot(document.getElementById('root')).render(
     </BrowserRouter>
   </React.StrictMode>,
 )
+
+// Register the app-shell service worker in production builds only. The dev
+// server keeps HMR un-cached; `npm run build` + `npm run preview` exercises the
+// offline shell, manifest and install prompt.
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch((error) => {
+      console.warn('[ATLAS] Service worker registration failed:', error)
+    })
+  })
+}

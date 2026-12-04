@@ -49,17 +49,18 @@ export function StatusDot({ tone = 'green', pulse = false, className, label }) {
 }
 
 const KIND_META = {
-  'synthetic-observation': { label: 'Synthetic obs', tone: 'amber', title: 'Demonstration observation generated locally. Not a real measurement.' },
+  'synthetic-observation': { label: 'Synthetic demo', tone: 'amber', title: 'Demonstration observation generated locally. Not a real measurement.' },
   'synthetic-forecast': { label: 'Synthetic forecast', tone: 'amber', title: 'Demonstration forecast generated locally. Not a real forecast.' },
   'synthetic-climatology': { label: 'Synthetic normals', tone: 'amber', title: 'Synthetic climatology for demonstration only.' },
-  observation: { label: 'Observed', tone: 'cyan', title: 'Weather observation supplied by a configured provider.' },
+  observation: { label: 'Observed', tone: 'cyan', title: 'Station observation supplied by a configured provider.' },
+  'live-current': { label: 'Model current', tone: 'green', title: 'Provider model current conditions. Not a station observation.' },
   forecast: { label: 'Forecast', tone: 'blue', title: 'Model or provider forecast. Not an observation.' },
   estimate: { label: 'Estimated', tone: 'violet', title: 'Derived or estimated value, not a direct measurement.' },
   derived: { label: 'Derived', tone: 'violet', title: 'Calculated from other variables.' },
   static: { label: 'Reference', tone: 'muted', title: 'Static reference classification.' },
-  unavailable: { label: 'Not available', tone: 'muted', title: 'This input is not connected in this deployment.' },
-  demo: { label: 'Demo', tone: 'amber', title: 'Sample demonstration data. Not live.' },
-  live: { label: 'Live', tone: 'green', title: 'Served from a connected live data provider.' },
+  unavailable: { label: 'Unavailable', tone: 'muted', title: 'This input is not available in the current response.' },
+  demo: { label: 'Synthetic demo', tone: 'amber', title: 'Sample demonstration data. Not live.' },
+  live: { label: 'Live provider', tone: 'green', title: 'Served from a connected live data provider.' },
   real: { label: 'Real', tone: 'green', title: 'Real external data.' },
   official: { label: 'Official', tone: 'green', title: 'Official source.' },
   mixed: { label: 'Mixed', tone: 'violet', title: 'Contains more than one data class.' },

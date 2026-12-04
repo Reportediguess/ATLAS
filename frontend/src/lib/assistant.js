@@ -104,18 +104,25 @@ function weatherAnswer({ location, weather }, hindi) {
   if (!weather) {
     return hindi ? 'मौसम डेटा अभी उपलब्ध नहीं है।' : 'Weather data is not available right now.'
   }
-  const c = weather.current
+  const c = weather.current || {}
+  const live = weather.meta?.dataMode === 'live' && !weather.meta?.isSynthetic
+  const source = weather.meta?.source?.name || (live ? 'Open-Meteo' : 'the ATLAS synthetic demo generator')
+  const value = (v) => (v == null ? '—' : v)
   if (hindi) {
     return [
-      `${location?.name || 'स्थान'} में अभी ${c.tempC}°C (महसूस ${c.feelsLikeC}°C) है, ${c.condition}।`,
-      `${HINDI.humidity} ${c.humidityPct}%, ${HINDI.wind} ${c.windKph} किमी/घंटा (${c.windDirCompass}), दबाव ${c.pressureHpa} hPa, ${HINDI.rain} ${c.rainfallMm} मिमी।`,
-      'यह डेमो/सिंथेटिक डेटा है और वास्तविक मौसम अवलोकन नहीं है। आधिकारिक जानकारी के लिए IMD देखें।',
+      `${location?.name || 'स्थान'} में अभी ${value(c.tempC)}°C (महसूस ${value(c.feelsLikeC)}°C) है, ${c.condition || 'स्थिति अनुपलब्ध'}।`,
+      `${HINDI.humidity} ${value(c.humidityPct)}%, ${HINDI.wind} ${value(c.windKph)} किमी/घंटा (${c.windDirCompass || '—'}), दबाव ${value(c.pressureHpa)} hPa, ${HINDI.rain} ${value(c.rainfallMm)} मिमी।`,
+      live
+        ? `${source} मॉडल डेटा; यह स्टेशन अवलोकन नहीं है। आधिकारिक चेतावनी के लिए IMD देखें।`
+        : 'यह डेमो/सिंथेटिक डेटा है और वास्तविक मौसम अवलोकन नहीं है। आधिकारिक जानकारी के लिए IMD देखें।',
     ].join('\n\n')
   }
   return [
-    `At ${location?.name || 'the selected location'} it is currently ${c.tempC}°C (feels like ${c.feelsLikeC}°C), with ${c.condition.toLowerCase()}.`,
-    `Humidity is ${c.humidityPct}%, wind is ${c.windKph} km/h from ${c.windDirCompass} (gusts ${c.gustKph} km/h), pressure ${c.pressureHpa} hPa, and rainfall ${c.rainfallMm} mm in the latest step.`,
-    `This dashboard is in demonstration mode: the values are synthetic and are not real observations or forecasts. Use IMD for live weather.`,
+    `At ${location?.name || 'the selected location'} it is currently ${value(c.tempC)}°C (feels like ${value(c.feelsLikeC)}°C), with ${(c.condition || 'conditions unavailable').toLowerCase()}.`,
+    `Humidity is ${value(c.humidityPct)}%, wind is ${value(c.windKph)} km/h from ${c.windDirCompass || '—'} (gusts ${value(c.gustKph)} km/h), pressure ${value(c.pressureHpa)} hPa, and rainfall ${value(c.rainfallMm)} mm in the latest step.`,
+    live
+      ? `${source} model data is in use. Current conditions are model-based, not station observations, and are not an official warning. Use IMD for official forecasts.`
+      : 'This dashboard is in demonstration mode: the values are synthetic and are not real observations or forecasts. Use IMD for live weather.',
   ].join('\n\n')
 }
 
@@ -281,7 +288,7 @@ export function localAssistantReply({ message, language = 'en', context = {} }) 
     language,
     groundedOn: [
       `Location: ${context.location?.name || 'selected location'}`,
-      `Weather: synthetic demo (${context.weather?.current?.tempC ?? '—'}°C, ${context.weather?.current?.rainfallMm ?? '—'} mm)`,
+      `Weather: ${context.weather?.meta?.dataMode === 'live' ? context.weather?.meta?.source?.name || 'live provider' : 'synthetic demo'} (${context.weather?.current?.tempC ?? '—'}°C, ${context.weather?.current?.rainfallMm ?? '—'} mm)`,
       context.risks?.length ? `Risk: ${context.risks.slice().sort((a, b) => b.index - a.index)[0].hazardLabel} index ${context.risks.slice().sort((a, b) => b.index - a.index)[0].index}/100` : 'Risk: unavailable',
     ],
     suggestions,
