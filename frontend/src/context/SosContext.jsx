@@ -171,6 +171,8 @@ export function SosProvider({ children }) {
                 contact_name: rec.contactName,
                 contact_phone: rec.contactPhone,
                 consent_location: Boolean(rec.consentVolunteerLocation),
+                consent_contact: Boolean(rec.consentContact),
+                consent_medical: Boolean(rec.consentMedical),
                 location: rec.location,
                 profile_snapshot: rec.profileSnapshot || null,
                 created_at_client: rec.createdAt,
@@ -183,6 +185,10 @@ export function SosProvider({ children }) {
               serverId: res?.id || rec.serverId || null,
               serverStatus,
               deliveryStatus: res?.deliveryStatus || null,
+              deliveryStage: res?.deliveryStage || null,
+              consentVolunteerLocation: res?.consentLocation ?? Boolean(rec.consentVolunteerLocation),
+              consentContact: res?.consentContact ?? Boolean(rec.consentContact),
+              consentMedical: res?.consentMedical ?? Boolean(rec.consentMedical),
               sentAt: res?.receivedAt || new Date().toISOString(),
               acknowledgedAt: res?.acknowledgedAt || null,
               acknowledgedBy: res?.acknowledgedBy || null,
@@ -251,6 +257,10 @@ export function SosProvider({ children }) {
           serverId: server.id,
           serverStatus: server.status,
           deliveryStatus: server.deliveryStatus || null,
+          deliveryStage: server.deliveryStage || null,
+          consentVolunteerLocation: Boolean(server.consentLocation),
+          consentContact: Boolean(server.consentContact),
+          consentMedical: Boolean(server.consentMedical),
           acknowledgedAt: server.acknowledgedAt || rec.acknowledgedAt || null,
           acknowledgedBy: server.acknowledgedBy || null,
           acceptedAt: server.acceptedAt || null,
@@ -336,6 +346,8 @@ export function SosProvider({ children }) {
         contactName: form.contactName || user?.name || '',
         contactPhone: form.contactPhone || '',
         consentVolunteerLocation: Boolean(form.consentVolunteerLocation),
+        consentContact: Boolean(form.consentContact),
+        consentMedical: Boolean(form.consentMedical),
         location: form.location || null,
         locationSource: form.locationSource || 'selected',
         profileSnapshot: profile
@@ -351,6 +363,7 @@ export function SosProvider({ children }) {
         serverId: null,
         serverStatus: null,
         deliveryStatus: null,
+        deliveryStage: null,
         sentAt: null,
         acknowledgedAt: null,
         acceptedAt: null,
@@ -445,6 +458,26 @@ export function SosProvider({ children }) {
     return saved
   }, [])
 
+  const updateConsent = useCallback(
+    async (serverId, patch) => {
+      if (!token) throw new Error('Sign in to change consent.')
+      if (!serverId) throw new Error('This record has not been confirmed by the backend yet.')
+      const res = await api.updateSosConsent(serverId, patch, token)
+      const local = await listSos()
+      const record = local.find((row) => row.serverId === serverId)
+      if (record) {
+        await updateSos(record.id, {
+          consentVolunteerLocation: Boolean(res.consentLocation),
+          consentContact: Boolean(res.consentContact),
+          consentMedical: Boolean(res.consentMedical),
+        })
+      }
+      await refresh()
+      return res
+    },
+    [refresh, token],
+  )
+
   const pendingCount = useMemo(
     () => queue.filter((s) => ['pending_offline', 'queued', 'sending', 'failed'].includes(s.status)).length,
     [queue],
@@ -481,11 +514,12 @@ export function SosProvider({ children }) {
       cancel,
       remove: removeRecord,
       saveProfile,
+      updateConsent,
       flush,
       reconcile,
       refresh,
     }),
-    [queue, pendingCount, acknowledgedCount, latest, profile, lastKnown, online, syncing, hydrated, storageError, lastSyncAt, nextRetryAt, createSos, retry, cancel, removeRecord, saveProfile, flush, reconcile, refresh],
+    [queue, pendingCount, acknowledgedCount, latest, profile, lastKnown, online, syncing, hydrated, storageError, lastSyncAt, nextRetryAt, createSos, retry, cancel, removeRecord, saveProfile, updateConsent, flush, reconcile, refresh],
   )
 
   return <SosContext.Provider value={value}>{children}</SosContext.Provider>

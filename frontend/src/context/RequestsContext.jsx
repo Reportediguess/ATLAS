@@ -60,14 +60,15 @@ export function RequestsProvider({ children }) {
   }, [requests, user])
 
   const volunteerQueue = useMemo(() => {
-    if (!user) return []
-    const me = user.volunteerId || (user.role === 'volunteer' ? 'vol-priya' : null)
+    if (!user || user.role !== 'volunteer') return []
+    // The server decides identity. Never invent a volunteer id in the browser.
+    const me = user.volunteerId || null
     return requests.filter((r) => r.status === 'open' || (me && r.assignedVolunteerId === me))
   }, [requests, user])
 
   const completedByMe = useMemo(() => {
-    if (!user) return []
-    const me = user.volunteerId || (user.role === 'volunteer' ? 'vol-priya' : null)
+    if (!user || user.role !== 'volunteer') return []
+    const me = user.volunteerId || null
     return requests.filter((r) => me && r.assignedVolunteerId === me && r.status === 'completed')
   }, [requests, user])
 
@@ -177,9 +178,12 @@ export function RequestsProvider({ children }) {
 
   const acceptRequest = useCallback(
     async (id) => {
-      if (!user || user.role !== 'volunteer') throw new Error('Only verified volunteers can accept requests.')
+      if (!user || user.role !== 'volunteer' || user.volunteerVerification !== 'verified') {
+        throw new Error('Only verified volunteers can accept requests.')
+      }
+      if (!user.volunteerId) throw new Error('No approved volunteer profile is linked to this account.')
       const volunteer = {
-        assignedVolunteerId: user.volunteerId || 'vol-priya',
+        assignedVolunteerId: user.volunteerId,
         assignedVolunteerName: user.name,
         status: 'accepted',
         timelineLabel: `Accepted by ${user.name}`,

@@ -293,15 +293,17 @@ export default function Assistant() {
             dense
           />
 
-          {(!online || engineStatus?.offlineMode) && (
+          {(!online || engineStatus?.offlineMode || engineStatus?.reachable === false) && (
             <div className="flex items-start gap-2 border-b border-atlas-amber/15 bg-atlas-amber/[0.06] px-3 py-2">
               <WifiOff size={12} className="mt-0.5 shrink-0 text-atlas-amber" />
               <p className="text-[9px] leading-relaxed text-atlas-amber/90">
                 {!online
-                  ? 'You are offline. ATLAS can still use bundled guidance and the last dashboard data, but cannot reach a model.'
-                  : engineStatus?.reachable === false
-                    ? 'The assistant backend is unreachable. Answers fall back to local rules and bundled guidance until it reconnects.'
-                    : 'Offline knowledge mode: no generative model is configured on the backend. Answers come from bundled guidance, the dashboard context and a local calculator — never presented as a language-model answer.'}
+                  ? 'You are offline. ATLAS cannot reach the model until this device reconnects.'
+                  : engineStatus?.reachable === false && engineStatus?.providerConfigured
+                    ? `The configured model (${engineStatus?.model || 'model'}) is not reachable right now. ATLAS will report the connection error instead of generating a prewritten answer.`
+                    : engineStatus?.reachable === false
+                      ? 'The assistant backend is unreachable. No answer can be generated until it reconnects.'
+                      : 'Offline knowledge mode: no generative model is configured on the backend. Answers come from bundled guidance, the dashboard context and a local calculator - never presented as a language-model answer.'}
               </p>
             </div>
           )}
@@ -367,7 +369,9 @@ export default function Assistant() {
                     <span className="h-1 w-1 animate-bounce rounded-full bg-atlas-cyan [animation-delay:240ms]" />
                   </span>
                   <span className="text-[10px] text-atlas-muted">
-                    {engineStatus?.isGenerative ? 'Consulting the model and ATLAS tools…' : 'Searching bundled guidance and dashboard context…'}
+                    {engineStatus?.isGenerative
+                      ? engineStatus?.tools ? 'Consulting the model and ATLAS tools…' : 'Consulting the model with dashboard context…'
+                      : 'Searching bundled guidance and dashboard context…'}
                   </span>
                 </div>
               </div>
@@ -448,10 +452,13 @@ export default function Assistant() {
                 {engineStatus?.model ? ` · ${engineStatus.model}` : ''}
               </p>
               <p>
-                <span className="font-semibold text-slate-200">Online:</span> a backend-configured OpenAI-compatible model may answer, using retrieval and read-only ATLAS tools. The key never reaches this browser.
+                <span className="font-semibold text-slate-200">Online:</span> a backend-configured model answers, using retrieval, the current dashboard context and, when enabled, read-only ATLAS tools. The key never reaches this browser.
               </p>
               <p>
-                <span className="font-semibold text-slate-200">Offline:</span> a clearly labelled knowledge mode answers from bundled NDMA/Red Cross summaries, the dashboard context and a safe local calculator. It does not pretend to be a language model.
+                <span className="font-semibold text-slate-200">Offline:</span> with no provider configured, a clearly labelled knowledge mode answers from bundled NDMA/Red Cross summaries, the dashboard context and a safe local calculator. It does not pretend to be a language model.
+              </p>
+              <p>
+                If a configured model is unreachable, ATLAS reports the real connection error and does not substitute an offline answer.
               </p>
               <p>
                 The assistant does not have live IMD warnings, river gauges or emergency dispatch access. It cannot send an SOS, contact a volunteer or guarantee that anyone will respond.

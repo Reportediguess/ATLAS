@@ -1,6 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../lib/api'
-import { localAssistantReply } from '../lib/assistant'
 import { safeJsonParse } from '../lib/utils'
 import { useAuth } from './AuthContext'
 
@@ -156,7 +155,7 @@ export function ChatProvider({ children }) {
   const refreshStatus = useCallback(async () => {
     try {
       const status = await api.aiStatus()
-      setEngineStatus({ ...status, reachable: true })
+      setEngineStatus({ ...status, reachable: status.reachable !== false, backendReachable: true })
       return status
     } catch {
       setEngineStatus((previous) =>
@@ -366,6 +365,7 @@ export function ChatProvider({ children }) {
       let accumulated = ''
       let meta = {}
       let donePayload = null
+      let streamError = null
       const tools = []
 
       const payload = {
@@ -401,7 +401,8 @@ export function ChatProvider({ children }) {
                 patchAssistant(conversationId, assistantId, { toolsUsed: [...tools] })
               }
             } else if (type === 'error') {
-              setError({ message: data.message || 'The assistant stream stopped.', canRetry: true })
+              streamError = data.message || 'The assistant stream stopped.'
+              setError({ message: streamError, canRetry: true })
             } else if (type === 'done') {
               donePayload = data
               if (!accumulated && data.reply) {
@@ -416,7 +417,8 @@ export function ChatProvider({ children }) {
           finishPending()
           return
         }
-        // Streaming failed. Try the non-streaming endpoint, then the local engine.
+        // Streaming failed. Try the non-streaming endpoint once, but never
+        // replace a configured model with a canned local answer.
         try {
           const data = await api.chat(payload, token)
           donePayload = data
@@ -426,20 +428,34 @@ export function ChatProvider({ children }) {
             finishPending()
             return
           }
-          const local = localAssistantReply({ message: text, language: effectiveLanguage, context })
-          finalise(conversationId, assistantId, { ...local, reply: local.reply }, { local: true })
-          setError({
-            message:
-              fallbackError?.message ||
-              'The assistant backend is unreachable. A local rule-based answer was used instead.',
-            canRetry: true,
+          const message =
+            fallbackError?.message ||
+            'The assistant backend could not reach the configured model. No fallback answer was generated.'
+          patchAssistant(conversationId, assistantId, {
+            content: message,
+            streaming: false,
+            error: true,
+            usedFallback: false,
           })
+          setError({ message, canRetry: true })
           finishPending()
           return
         }
       }
 
       if (controller.signal.aborted) {
+        finishPending()
+        return
+      }
+
+      if (streamError) {
+        // Keep any tokens the model actually produced; never fabricate a reply.
+        patchAssistant(conversationId, assistantId, {
+          content: accumulated || streamError,
+          streaming: false,
+          error: !accumulated,
+          notice: accumulated ? streamError : undefined,
+        })
         finishPending()
         return
       }

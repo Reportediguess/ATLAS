@@ -3,13 +3,11 @@
 This document describes how the assistant works, how to connect a real model,
 and exactly what it can and cannot do. It complements `README.md`.
 
-**Status of this build:** the assistant code path is implemented and tested, but
-no language-model provider is configured in the development environment. The
-running app therefore reports **offline knowledge mode**. A genuine generative
-response was *not* verified against a live provider here; the provider path is
-covered by unit tests with a mocked OpenAI-compatible response. Do not describe
-this build as “LLM verified” until a real key has been used and the engine label
-shows `Generative model (<model>)`.
+**Status of this build:** the assistant runs against a real local Ollama model
+(`qwen3.5:0.8b`) and was verified through the ATLAS website. The permanent
+system prompt below is assembled on the backend for every request. When the
+configured provider is unreachable, ATLAS reports the connection error and does
+**not** substitute a prewritten answer.
 
 ---
 
@@ -17,17 +15,17 @@ shows `Generative model (<model>)`.
 
 | | Generative | Offline knowledge |
 | --- | --- | --- |
-| When | `ATLAS_LLM_API_KEY` **and** `ATLAS_LLM_MODEL` are set | Default, or provider failure |
-| Answer source | OpenAI-compatible model + retrieved docs + ATLAS tools | Bundled Markdown, dashboard context, safe local calculator |
+| When | `ATLAS_LLM_MODEL` is set **and** (`ATLAS_LLM_API_KEY` is set or the base URL is loopback) | No provider configured |
+| Answer source | Model + retrieved docs + dashboard context (+ ATLAS tools when enabled) | Bundled Markdown, dashboard context, safe local calculator |
 | Label | `Generative model (<model>)`, `isGenerative: true` | `Offline knowledge mode`, `isGenerative: false` |
 | Streaming | Provider tokens over SSE | Reply split into SSE chunks |
-| Failure | Falls back to offline knowledge, labelled `usedFallback` | — |
+| Provider failure | Honest `503` / SSE `error`; **no fallback answer** | — |
 
 The frontend never guesses the engine. It renders `engine`, `engineLabel`,
-`isGenerative`, `usedFallback` and `notice` from the backend. If the provider is
-configured but rejects the key, times out or returns an error, the response is
-labelled as a **fallback** and the notice names the failure class. The assistant
-never presents rule output as a model answer.
+`isGenerative`, `usedFallback` and `notice` from the backend. If a configured
+provider rejects the key, times out or returns an error, the API returns the real
+failure (`503` for `/chat`, an `error` event for `/chat/stream`). ATLAS never
+replaces the model with rule output. `usedFallback` therefore stays `false`.
 
 Offline mode is not a hidden mock. It can:
 
@@ -43,6 +41,16 @@ Offline mode is not a hidden mock. It can:
 It cannot hold a general open-domain conversation. When asked something outside
 that material it says so and explains how an administrator can enable a model.
 
+### Permanent system prompt
+
+`SYSTEM_PROMPT` in `backend/app/services/ai_service.py` holds the exact ATLAS
+persona (weather intelligence, disasters, risk, history, preparedness, SOS and
+volunteer coordination, plus general knowledge). It is **backend-only** and is
+the first `system` message for every model call. The backend appends
+`APPLICATION_POLICY` (accuracy and honesty), `PRIVACY_POLICY`, tool or no-tool
+data rules, `STYLE_POLICY`, the response language and a compact dashboard-context
+block. No prompt text lives in the React bundle.
+
 ---
 
 ## 2. Provider support
@@ -55,22 +63,43 @@ Any endpoint that implements the OpenAI **chat completions** API works:
 | Groq | `https://api.groq.com/openai/v1` | `llama-3.3-70b-versatile` | Fast, cheap |
 | Together | `https://api.together.xyz/v1` | `meta-llama/Llama-3.3-70B-Instruct-Turbo` | Open models |
 | OpenRouter | `https://openrouter.ai/api/v1` | any listed model | Check provider terms |
-| Ollama (local) | `http://127.0.0.1:11434/v1` | `llama3.2` | Set any non-empty key, e.g. `ollama` |
-| LM Studio (local) | `http://127.0.0.1:1234/v1` | loaded model name | Set any non-empty key |
+| Ollama (local) | `http://127.0.0.1:11434/v1` | `qwen3.5:0.8b` | No key needed; loopback Ollama is reached over its native `/api/chat` transport |
+
+For a loopback Ollama on its default port the backend uses Ollama's native
+`/api/chat` endpoint (configurable with `ATLAS_OLLAMA_NATIVE`,
+`ATLAS_OLLAMA_PORT`, `ATLAS_OLLAMA_NUM_CTX`). This matters for reasoning models
+such as qwen3.5: their OpenAI-compatible endpoint cannot disable the thinking
+pass or raise the 4096-token default context, so a request can burn its token
+budget on hidden reasoning and return an empty answer. The native transport sends
+`think: false` and a larger `num_ctx`.
 
 Tool calling is optional. If the chosen model does not support `tools`, set
-`ATLAS_LLM_TOOLS=false`; the assistant still answers with RAG context but cannot
-fetch live weather or request status itself.
+`ATLAS_LLM_TOOLS=false`; the assistant still answers with RAG context and the
+dashboard data. The small 0.8B model is configured with tools off because it
+handles direct answers more reliably.
 
 ### Enabling it
 
 Edit `backend/.env` (never the frontend):
 
+Hosted provider:
 ```dotenv
 ATLAS_LLM_API_KEY=sk-...
 ATLAS_LLM_BASE_URL=https://api.openai.com/v1
 ATLAS_LLM_MODEL=gpt-4o-mini
 ```
+
+Free local model (no API key): install Ollama, run `ollama pull qwen3.5:0.8b`, then:
+```dotenv
+ATLAS_LLM_BASE_URL=http://127.0.0.1:11434/v1
+ATLAS_LLM_MODEL=qwen3.5:0.8b
+ATLAS_LLM_TOOLS=false
+ATLAS_LLM_TIMEOUT=120
+```
+
+A loopback base URL (`localhost`, `127.0.0.1`, `::1`, `0.0.0.0`) is accepted
+without a key. The status endpoint reports `local-openai-compatible` plus the
+transport (`ollama-native` or `openai-compatible`).
 
 Restart the backend. Verify:
 
@@ -78,10 +107,11 @@ Restart the backend. Verify:
 curl http://127.0.0.1:8000/api/ai/status
 ```
 
-`providerConfigured` must be `true` and `engine` must be `generative`. Then sign
-in and send a message; the reply must carry `isGenerative: true`. If it does not,
-read `notice` — it will say whether the key was rejected, the provider timed out,
-or the request was rate-limited.
+`providerConfigured` must be `true` and `engine` must be `generative`; the status
+probe also reports `reachable` and `modelAvailable`. Then sign in and send a
+message; the reply must carry `isGenerative: true`. If it does not, read
+`notice` — it names the real failure (unreachable endpoint, rejected key, timeout,
+rate limit or context-length rejection).
 
 Credentials are read only by the backend. `VITE_*` variables are public and must
 never hold an API key.
@@ -107,7 +137,8 @@ Browser (ChatContext)
 ```
 
 The non-streaming `POST /api/ai/chat` runs the same pipeline and returns one JSON
-body. The frontend uses it as a fallback if SSE fails.
+body. If SSE fails the frontend retries it once; it never substitutes a local
+rule-based reply.
 
 ---
 
@@ -116,8 +147,10 @@ body. The frontend uses it as a fallback if SSE fails.
 - Conversation history lives **only in the browser** (`localStorage`,
   `atlas.chat.v3`). The backend does not store message text.
 - Up to 8 conversations and 60 messages per conversation are kept locally.
-- The last **12** user/assistant messages are sent with each request and capped
-  at 2,000 characters each.
+- The last **12** user/assistant messages are sent with each request. Each is
+  capped at 2,000 characters and the whole history at
+  `ATLAS_AI_PROMPT_HISTORY_CHARS` (1,500 by default) so the prompt fits a small
+  local context window.
 - Follow-ups work because history is included in the model messages. Regenerate
   removes the previous answer and re-sends the same user turn without
   duplicating it. Each user turn also stores the sanitised dashboard context, so
@@ -236,9 +269,10 @@ The system prompt and the offline responder both enforce:
   this limitation is stated rather than hidden.
 - Suggested prompts cover general knowledge, maths, programming, history and
   ATLAS-specific questions, in English and Hindi.
-- An amber banner states when the app is in offline knowledge mode or the browser
-  is offline. A configured-but-failing provider shows “Model unavailable” and a
-  per-message fallback badge.
+- An amber banner states when the app is in offline knowledge mode, the browser
+  is offline, or the configured model is unreachable. A provider failure is shown
+  as a real connection error with **Retry**; there is no fallback answer badge.
+  Any partial tokens already received are kept.
 - Conversation history is restored from `localStorage` after reload.
 
 ---
@@ -259,7 +293,13 @@ python -m unittest discover -s tests -v
 - local arithmetic;
 - RAG sources;
 - mocked provider success → `isGenerative: true`;
-- provider timeout and invalid credentials → labelled fallback;
+- provider timeout and invalid credentials → `503`, no fallback answer;
+- SSE provider failure → `error` event, no offline text;
+- status probe failure → `provider-unreachable` with an honest notice;
+- the permanent system prompt is the first message and private context fields
+  (email, phone, coordinates, SOS text) never reach it;
+- dashboard context compaction produces valid JSON within budget;
+- Ollama native requests set `think: false` and a larger `num_ctx`;
 - per-minute and daily limits → `429`;
 - SSE meta/delta/done events, including mocked provider streaming;
 - tool permission scoping (another user's request is invisible);
@@ -267,22 +307,26 @@ python -m unittest discover -s tests -v
 - knowledge index and retrieval;
 - calculator rejecting code.
 
-No test makes a real network call. A live-provider smoke test requires a key and
-is intentionally not part of the automated suite.
+No test makes a real network call. A live-provider smoke test was run separately
+against Ollama (`qwen3.5:0.8b`) through the ATLAS website; the automated suite
+stays offline and deterministic.
 
 ---
 
 ## 11. Known limitations
 
-- **Not verified against a live model in this environment.** Only mocked
-  provider responses have been exercised.
+- Live verification used the 0.8B local model. It answers general and
+  context-grounded questions, but its instruction-following and arithmetic are
+  weak: it may mis-add numbers or forget a detail from earlier in the
+  conversation even though the history is sent. Use a larger model for rigorous
+  reasoning.
 - Offline mode is a knowledge/context responder, not a general chatbot.
 - No server-side conversation storage; history is per browser.
 - RAG embeddings are lexical by default. Semantic recall is limited unless a
   provider embedding model is configured.
 - No live official warning feed, river gauge, seismic feed or dispatch
   integration.
-- Tool calling depends on model support; disable tools for models that lack it.
+- Tool calling depends on model support; the 0.8B model runs with tools off.
 - The minute rate limit is per process, not shared across workers.
 - Markdown is intentionally small; complex LaTeX and HTML are not rendered.
 

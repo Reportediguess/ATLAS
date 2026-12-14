@@ -22,7 +22,7 @@ from pydantic import BaseModel, Field
 
 from ..config import AI_MAX_CONTEXT_CHARS, AI_MAX_HISTORY_MESSAGES, AI_MAX_MESSAGE_CHARS
 from ..deps import current_user
-from ..services.ai_service import chat_reply, engine_status, stream_chat
+from ..services.ai_service import ProviderError, chat_reply, live_engine_status, stream_chat
 from ..services.ai_usage import check_rate_limit, record_usage, usage_snapshot
 from ..services.rag_service import knowledge_stats
 
@@ -79,6 +79,16 @@ async def chat(payload: ChatPayload, user: dict = Depends(current_user)):
             history=_history(payload),
             user=user,
         )
+    except ProviderError as exc:
+        ok = False
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                f"The configured AI model is unavailable: {exc} "
+                "No fallback answer was generated. Check that Ollama is running and the "
+                "configured model is installed, then retry."
+            ),
+        ) from exc
     except Exception:
         ok = False
         raise
@@ -144,13 +154,24 @@ async def chat_stream(payload: ChatPayload, user: dict = Depends(current_user)):
 
 
 @router.get("/status")
-def assistant_status():
+async def assistant_status():
+    status_payload = await live_engine_status()
     return {
-        **engine_status(),
+        **status_payload,
         "knowledge": knowledge_stats(),
         "notice": (
-            "When no provider is configured, ATLAS answers in offline knowledge mode from bundled "
+            "No provider is configured, so ATLAS answers in offline knowledge mode from bundled "
             "material and the dashboard context. It never presents that as a language-model answer."
+            if status_payload["offlineMode"]
+            else (
+                f"Configured model: {status_payload['model']}. The browser talks only to the ATLAS "
+                "backend; the provider endpoint stays on the server."
+                if status_payload.get("reachable") is not False
+                else (
+                    f"The configured model ({status_payload['model']}) is not reachable right now. "
+                    "ATLAS will report the connection error instead of substituting a prewritten answer."
+                )
+            )
         ),
         "isDemo": True,
     }

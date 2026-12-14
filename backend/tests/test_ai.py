@@ -62,6 +62,14 @@ class AssistantApiTests(unittest.TestCase):
 
     def setUp(self):
         ai_usage.reset_rate_limits()
+        # Tests must not depend on the developer's local .env: default every
+        # test to the explicit offline mode and let each provider test opt in.
+        model_patch = patch.object(ai_service, "LLM_MODEL", "")
+        key_patch = patch.object(ai_service, "LLM_API_KEY", "")
+        model_patch.start()
+        key_patch.start()
+        self.addCleanup(model_patch.stop)
+        self.addCleanup(key_patch.stop)
         with db.db_session() as conn:
             conn.execute("DELETE FROM ai_usage")
             conn.execute("DELETE FROM ai_events")
@@ -87,6 +95,25 @@ class AssistantApiTests(unittest.TestCase):
         self.assertIn("isGenerative", body)
         self.assertIn("offlineMode", body)
         self.assertGreaterEqual(body["knowledge"]["documents"], 8)
+
+    def test_status_reports_unreachable_provider_honestly(self):
+        with patch.object(ai_service, "LLM_MODEL", "qwen-test"), patch.object(
+            ai_service, "LLM_API_KEY", ""
+        ), patch.object(ai_service, "LLM_BASE_URL", "http://127.0.0.1:11434/v1"), patch.object(
+            ai_service,
+            "_probe_provider",
+            new=AsyncMock(
+                return_value={"reachable": False, "modelAvailable": None, "probeError": "ConnectError"}
+            ),
+        ):
+            response = self.client.get("/api/ai/status")
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertFalse(body["isGenerative"])
+        self.assertEqual(body["engine"], "provider-unreachable")
+        self.assertIs(body["reachable"], False)
+        self.assertIn("not reachable", body["notice"].lower())
 
     def test_message_length_is_bounded(self):
         response = self._post({"message": "x" * 5000})
@@ -160,7 +187,17 @@ class AssistantApiTests(unittest.TestCase):
         self.assertIn("Paris", body["reply"])
         self.assertGreaterEqual(body["usage"]["requestsToday"], 1)
 
-    def test_provider_timeout_falls_back_and_is_labelled(self):
+    def test_local_provider_needs_no_api_key(self):
+        with patch.object(ai_service, "LLM_API_KEY", ""), patch.object(
+            ai_service, "LLM_MODEL", "llama3.1"
+        ), patch.object(ai_service, "LLM_BASE_URL", "http://127.0.0.1:11434/v1"):
+            self.assertTrue(ai_service.provider_configured())
+            self.assertNotIn("Authorization", ai_service._headers())
+            status = ai_service.engine_status()
+            self.assertTrue(status["isGenerative"])
+            self.assertEqual(status["provider"], "local-openai-compatible")
+
+    def test_provider_timeout_returns_honest_error_without_fallback(self):
         with patch.object(ai_service, "LLM_API_KEY", "test-key"), patch.object(
             ai_service, "LLM_MODEL", "test-model"
         ), patch.object(
@@ -170,27 +207,95 @@ class AssistantApiTests(unittest.TestCase):
         ):
             response = self._post({"message": "What is the weather?"})
 
-        self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertFalse(body["isGenerative"])
-        self.assertTrue(body["usedFallback"])
-        self.assertIn("fallback", body["engineLabel"].lower())
-        self.assertIn("local knowledge base", body["notice"].lower())
+        self.assertEqual(response.status_code, 503, response.text)
+        detail = response.json()["detail"].lower()
+        self.assertIn("unavailable", detail)
+        self.assertIn("no fallback answer was generated", detail)
+        self.assertNotIn("knowledge base", detail)
 
-    def test_invalid_credentials_fall_back_and_are_labelled(self):
+    def test_invalid_credentials_return_honest_error_without_fallback(self):
         with patch.object(ai_service, "LLM_API_KEY", "bad-key"), patch.object(
             ai_service, "LLM_MODEL", "test-model"
         ), patch.object(
             ai_service,
             "_post_chat",
-            new=AsyncMock(side_effect=ai_service.ProviderAuthError("rejected")),
+            new=AsyncMock(
+                side_effect=ai_service.ProviderAuthError(
+                    "The model provider rejected the configured credentials."
+                )
+            ),
         ):
             response = self._post({"message": "Hello"})
 
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertIn("credentials", response.json()["detail"].lower())
+
+    def test_stream_provider_failure_emits_error_not_offline_text(self):
+        async def failing_stream(messages, allow_tools):
+            raise ai_service.ProviderError("connection refused")
+            yield  # pragma: no cover - keeps this an async generator
+
+        with patch.object(ai_service, "LLM_API_KEY", "test-key"), patch.object(
+            ai_service, "LLM_MODEL", "test-model"
+        ), patch.object(ai_service, "_stream_completion", new=failing_stream):
+            response = self.client.post(
+                "/api/ai/chat/stream",
+                headers={"Authorization": f"Bearer {self.user_token}"},
+                json={"message": "Hello"},
+            )
+
         self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertTrue(body["usedFallback"])
-        self.assertIn("credentials", body["engineLabel"].lower())
+        self.assertIn("event: error", response.text)
+        self.assertIn("No fallback answer was generated", response.text)
+        self.assertNotIn("offline knowledge mode", response.text.lower())
+
+    def test_system_prompt_is_the_first_message_and_omits_private_fields(self):
+        captured: list[list[dict]] = []
+
+        async def fake_post(payload):
+            captured.append(payload["messages"])
+            return {
+                "choices": [{"message": {"content": "ok"}}],
+                "usage": {"total_tokens": 3},
+            }
+
+        with patch.object(ai_service, "LLM_API_KEY", "test-key"), patch.object(
+            ai_service, "LLM_MODEL", "test-model"
+        ), patch.object(ai_service, "_post_chat", new=AsyncMock(side_effect=fake_post)):
+            response = self._post(
+                {
+                    "message": "What is the risk right now?",
+                    "context": {
+                        "risk": 61,
+                        "hazard": "flood",
+                        "email": "private@example.com",
+                        "phone": "+91-9999999999",
+                        "sos": {"need": "private medical detail"},
+                        "lat": 9.97,
+                        "lon": 76.28,
+                    },
+                    "history": [
+                        {"role": "user", "content": "Earlier question"},
+                        {"role": "assistant", "content": "Earlier answer"},
+                    ],
+                }
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        messages = captured[0]
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn("You are ATLAS, an intelligent disaster-management assistant", messages[0]["content"])
+        self.assertIn("disaster-management", messages[0]["content"])
+        self.assertEqual(messages[1], {"role": "user", "content": "Earlier question"})
+        self.assertEqual(messages[2], {"role": "assistant", "content": "Earlier answer"})
+        self.assertEqual(messages[-1], {"role": "user", "content": "What is the risk right now?"})
+        system_text = messages[0]["content"]
+        self.assertIn("61", system_text)
+        self.assertNotIn("private@example.com", system_text)
+        self.assertNotIn("9999999999", system_text)
+        self.assertNotIn("private medical detail", system_text)
+        self.assertNotIn('"lat"', system_text)
+        self.assertNotIn('"lon"', system_text)
 
     # -- limits -----------------------------------------------------------
 
@@ -320,6 +425,48 @@ class AssistantKnowledgeTests(unittest.TestCase):
     def test_hindi_retrieval_uses_bundled_guidance(self):
         passages = retrieve("बाढ़ में सुरक्षा", k=3, kinds={"knowledge"})
         self.assertGreaterEqual(len(passages), 1)
+
+    def test_dashboard_context_is_compact_and_valid_json(self):
+        context = {
+            "location": {"name": "Kochi", "district": "Ernakulam", "state": "Kerala"},
+            "weather": {
+                "dataMode": "live",
+                "current": {"tempC": 31.2, "condition": "Mostly clear", "rainfallMm": 0},
+                "forecast": [{"date": "2026-12-14", "rainfallMm": 2.5}] * 7,
+            },
+            "risks": [
+                {
+                    "hazard": f"hazard-{index}",
+                    "index": 40,
+                    "levelLabel": "Moderate",
+                    "coveragePct": 90,
+                    "summary": "s" * 400,
+                    "factors": [{"label": "x", "score": 1}] * 6,
+                }
+                for index in range(6)
+            ],
+            "alerts": [{"title": "Sample alert", "severity": "orange", "isDemo": True}] * 5,
+            "dataMode": "live",
+        }
+        encoded = ai_service._context_json(context)
+        parsed = json.loads(encoded)
+        self.assertLessEqual(len(encoded), ai_service.AI_PROMPT_CONTEXT_CHARS)
+        self.assertEqual(parsed["location"]["name"], "Kochi")
+        self.assertIn("risks", parsed)
+        self.assertNotIn("factors", encoded)
+        self.assertNotIn("forecast", encoded)
+
+    def test_ollama_native_request_disables_thinking(self):
+        with patch.object(ai_service, "LLM_BASE_URL", "http://127.0.0.1:11434/v1"):
+            self.assertEqual(ai_service._ollama_native_base(), "http://127.0.0.1:11434")
+            body = ai_service._native_body(
+                {"model": "qwen3.5:0.8b", "messages": [], "temperature": 0.2, "max_tokens": 50},
+                stream=True,
+            )
+        self.assertIs(body["think"], False)
+        self.assertTrue(body["stream"])
+        self.assertEqual(body["options"]["num_ctx"], ai_service.OLLAMA_NUM_CTX)
+        self.assertEqual(body["options"]["num_predict"], 50)
 
     def test_safe_calculator_rejects_code(self):
         self.assertIsNone(ai_service.safe_calculate("__import__('os').system('dir')"))

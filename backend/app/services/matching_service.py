@@ -29,6 +29,7 @@ ALLOWED_HAZARDS = [
     "Fire",
     "Cyclone",
     "Landslide",
+    "Heatwave",
     "Medical",
     "Other",
 ]
@@ -49,8 +50,10 @@ HAZARD_ALIASES = {
     "mudslide": "Landslide",
     "medical": "Medical",
     "health": "Medical",
-    "heatwave": "General",
-    "heat": "General",
+    "medical emergency": "Medical",
+    "heatwave": "Heatwave",
+    "heat wave": "Heatwave",
+    "heat": "Heatwave",
 }
 
 HAZARD_SKILLS = {
@@ -60,6 +63,7 @@ HAZARD_SKILLS = {
     "Fire": ["Fire Safety", "First Aid", "Search & Rescue", "Logistics"],
     "Cyclone": ["Cyclone Shelter Management", "Logistics", "First Aid", "Search & Rescue"],
     "Landslide": ["Search & Rescue", "First Aid", "Medical Support", "Logistics"],
+    "Heatwave": ["Heatwave Response", "First Aid", "Logistics", "Psychological First Aid"],
     "Medical": ["Medical Support", "First Aid", "Psychological First Aid", "Logistics"],
     "Other": ["First Aid", "Logistics", "Psychological First Aid"],
 }

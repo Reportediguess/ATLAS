@@ -22,6 +22,7 @@ function localDemoUser(role) {
     isDemo: true,
     localOnly: true,
     volunteerId: role === 'volunteer' ? volunteer?.id : null,
+    volunteerVerification: role === 'volunteer' ? 'verified' : null,
   }
 }
 

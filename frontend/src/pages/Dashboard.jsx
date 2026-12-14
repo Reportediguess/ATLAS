@@ -171,6 +171,9 @@ export default function Dashboard() {
                 </p>
               </div>
             </div>
+            <Button size="sm" variant="danger" icon={Siren} onClick={() => navigate('/app/sos')} className="shadow-[0_0_22px_-6px_rgba(240,68,82,0.85)]">
+              SOS
+            </Button>
             <Button size="sm" variant="secondary" icon={RefreshCw} onClick={refresh} loading={fetching}>
               Refresh
             </Button>

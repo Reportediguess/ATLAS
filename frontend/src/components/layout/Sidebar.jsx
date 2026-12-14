@@ -129,6 +129,19 @@ export function Sidebar() {
           <DataTag kind={dataMode} />
         </div>
 
+        <button
+          onClick={() => {
+            navigate('/app/sos')
+            close()
+          }}
+          className="mx-3 mt-2 flex items-center justify-center gap-2 rounded-lg border border-atlas-red/40 bg-atlas-red/[0.12] px-3 py-2 text-[11px] font-semibold uppercase tracking-[0.08em] text-atlas-red transition-colors hover:border-atlas-red/65 hover:bg-atlas-red/[0.18]"
+          aria-label="Open Emergency SOS"
+        >
+          <Siren size={14} />
+          Emergency SOS
+          {pendingCount ? <CountBadge tone="amber">{pendingCount}</CountBadge> : null}
+        </button>
+
         <nav className="mt-3 min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           <Group label="Overview">
             <NavItem to="/app/dashboard" end icon={LayoutDashboard} label="Dashboard" />

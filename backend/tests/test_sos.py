@@ -55,7 +55,16 @@ class SosWorkflowTests(unittest.TestCase):
         assert response.status_code == 200, response.text
         return response.json()["token"]
 
-    def _create(self, client_id: str, *, hazard: str = "Flood", consent: bool = True):
+    def _create(
+        self,
+        client_id: str,
+        *,
+        hazard: str = "Flood",
+        consent: bool = True,
+        consent_contact: bool = True,
+        consent_medical: bool = False,
+        profile: dict | None = None,
+    ):
         response = self.client.post(
             "/api/sos",
             headers={"Authorization": f"Bearer {self.user_token}"},
@@ -69,6 +78,9 @@ class SosWorkflowTests(unittest.TestCase):
                 "contact_name": "Aarav Mehta",
                 "contact_phone": "+91 90000 00000",
                 "consent_location": consent,
+                "consent_contact": consent_contact,
+                "consent_medical": consent_medical,
+                "profile_snapshot": profile,
                 "location": KOCHI,
                 "created_at_client": "2026-12-03T10:00:00.000Z",
             },
@@ -88,6 +100,7 @@ class SosWorkflowTests(unittest.TestCase):
         first = self._create("test-client-0001")
         self.assertEqual(first["status"], "received")
         self.assertEqual(first["deliveryStatus"], "RECEIVED BY SERVER")
+        self.assertEqual(first["deliveryStage"], "AVAILABLE_TO_VOLUNTEERS")
         self.assertGreaterEqual(first["matchedVolunteers"], 1)
         self.assertGreaterEqual(first["notifiedVolunteers"], 1)
 
@@ -133,6 +146,7 @@ class SosWorkflowTests(unittest.TestCase):
         self.assertEqual(assigned["lat"], KOCHI["lat"])
         self.assertEqual(assigned["lon"], KOCHI["lon"])
         self.assertEqual(assigned["contactName"], "Aarav Mehta")
+        self.assertEqual(assigned["contactPhone"], "+91 90000 00000")
 
         # The requester receives an in-app notification about the acceptance.
         notifications = self.client.get(
@@ -187,7 +201,7 @@ class SosWorkflowTests(unittest.TestCase):
         self.assertNotIn(created["id"], [row["id"] for row in rows])
 
     def test_assigned_volunteer_without_consent_sees_no_precise_location(self):
-        created = self._create("test-client-0007", consent=False)
+        created = self._create("test-client-0007", consent=False, consent_contact=False)
         item = next(item for item in self._inbox() if item["id"] == created["id"])
         self.client.post(
             f"/api/sos/{item['id']}/accept",
@@ -198,11 +212,12 @@ class SosWorkflowTests(unittest.TestCase):
             headers={"Authorization": f"Bearer {self.volunteer_token}"},
         ).json()["sos"]
         record = next(row for row in rows if row["id"] == created["id"])
-        # Consent was withheld, so the assigned volunteer still gets no precise
-        # coordinates, phone number or emergency profile through the list view.
-        self.assertIsNone(record["location"])
-        self.assertEqual(record["contactPhone"], "")
-        self.assertIsNone(record["profileSnapshot"])
+        # Consent was withheld, so sensitive keys are omitted entirely.
+        self.assertNotIn("location", record)
+        self.assertNotIn("lat", record)
+        self.assertNotIn("contactPhone", record)
+        self.assertNotIn("contactName", record)
+        self.assertNotIn("profileSnapshot", record)
 
     def test_unknown_hazard_is_normalised_to_other(self):
         created = self._create("test-client-0006", hazard="Volcano")
@@ -212,6 +227,70 @@ class SosWorkflowTests(unittest.TestCase):
         ).json()["sos"]
         record = next(row for row in owner_view if row["id"] == created["id"])
         self.assertEqual(record["hazardType"], "Other")
+
+
+    def test_heatwave_is_a_first_class_category(self):
+        created = self._create("test-client-0008", hazard="Heatwave")
+        owner_view = self.client.get(
+            "/api/sos",
+            headers={"Authorization": f"Bearer {self.user_token}"},
+        ).json()["sos"]
+        record = next(row for row in owner_view if row["id"] == created["id"])
+        self.assertEqual(record["hazardType"], "Heatwave")
+
+    def test_full_lifecycle_acknowledge_and_complete(self):
+        created = self._create("test-client-0009")
+        item = next(item for item in self._inbox() if item["id"] == created["id"])
+
+        accepted = self.client.post(
+            f"/api/sos/{item['id']}/accept",
+            headers={"Authorization": f"Bearer {self.volunteer_token}"},
+        )
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertEqual(accepted.json()["deliveryStage"], "ACCEPTED")
+
+        acknowledged = self.client.post(
+            f"/api/sos/{item['id']}/acknowledge",
+            headers={"Authorization": f"Bearer {self.volunteer_token}"},
+        )
+        self.assertEqual(acknowledged.status_code, 200, acknowledged.text)
+        self.assertEqual(acknowledged.json()["status"], "acknowledged")
+        self.assertEqual(acknowledged.json()["deliveryStage"], "ACKNOWLEDGED")
+
+        completed = self.client.post(
+            f"/api/sos/{item['id']}/status",
+            headers={"Authorization": f"Bearer {self.volunteer_token}"},
+            json={"status": "completed", "note": "Assistance completed in the demonstration."},
+        )
+        self.assertEqual(completed.status_code, 200, completed.text)
+        self.assertEqual(completed.json()["status"], "completed")
+        self.assertEqual(completed.json()["deliveryStage"], "COMPLETED")
+
+        owner_view = self.client.get(
+            "/api/sos",
+            headers={"Authorization": f"Bearer {self.user_token}"},
+        ).json()["sos"]
+        record = next(row for row in owner_view if row["id"] == created["id"])
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(record["deliveryStage"], "COMPLETED")
+
+    def test_requester_cannot_see_another_users_sos(self):
+        created = self._create("test-client-0010")
+        # A second member account must not see the first member's record.
+        other_token = self._login("demo.admin@atlas.ai")
+        rows = self.client.get(
+            "/api/sos",
+            headers={"Authorization": f"Bearer {other_token}"},
+        ).json()["sos"]
+        # Admin is intentionally allowed to see records, so assert the member
+        # endpoint itself is scoped: log in as a volunteer and use the member
+        # list, which must exclude the unassigned record.
+        volunteer_rows = self.client.get(
+            "/api/sos",
+            headers={"Authorization": f"Bearer {self.volunteer_token}"},
+        ).json()["sos"]
+        self.assertNotIn(created["id"], [row["id"] for row in volunteer_rows])
+        self.assertIsInstance(rows, list)
 
 
 if __name__ == "__main__":

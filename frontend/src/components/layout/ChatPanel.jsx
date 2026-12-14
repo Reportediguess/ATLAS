@@ -189,7 +189,9 @@ export function ChatPanel() {
             )}
           </div>
           <p className="text-[8.5px] uppercase tracking-[0.1em] text-atlas-faint">
-            {lastAssistant?.isGenerative ? 'Grounded + tools' : 'Bundled guidance · no model'}
+            {lastAssistant?.isGenerative
+              ? engineStatus?.tools ? 'Grounded + tools' : 'Model · dashboard context'
+              : 'Bundled guidance · no model'}
           </p>
         </div>
         <IconButton label="Conversation history" size="sm" onClick={() => setHistoryOpen((v) => !v)}>
@@ -409,7 +411,7 @@ export function ChatPanel() {
               <button onClick={() => setLanguage(hindi ? 'en' : 'hi')} className="rounded px-1 py-0.5 text-[8.5px] font-medium text-atlas-faint hover:bg-white/5 hover:text-atlas-cyan">
                 {hindi ? 'हिंदी → EN' : 'EN → हिंदी'}
               </button>
-              <span className="text-[8px] text-atlas-faint">· {engineStatus?.isGenerative ? 'model + tools' : 'offline knowledge'}</span>
+              <span className="text-[8px] text-atlas-faint">· {engineStatus?.isGenerative ? (engineStatus?.tools ? 'model + tools' : 'model') : 'offline knowledge'}</span>
             </div>
             {pending ? (
               <button

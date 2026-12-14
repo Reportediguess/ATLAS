@@ -165,7 +165,7 @@ export default function Volunteers() {
   })
 
   const me = useMemo(
-    () => DEMO_VOLUNTEERS.find((v) => v.id === user?.volunteerId) || DEMO_VOLUNTEERS.find((v) => v.userId === 'u-volunteer'),
+    () => DEMO_VOLUNTEERS.find((v) => v.id === user?.volunteerId) || null,
     [user?.volunteerId],
   )
 
@@ -735,7 +735,7 @@ export default function Volunteers() {
                               </Button>
                             </>
                           )}
-                          {request.assignedVolunteerId === (me?.id || 'vol-priya') && request.status !== 'open' && (
+                          {me?.id && request.assignedVolunteerId === me.id && request.status !== 'open' && (
                             <div className="flex flex-wrap gap-1">
                               {STATUS_FLOW.filter((s) => (REQUEST_STATUS[request.status]?.step ?? 0) < (REQUEST_STATUS[s.value]?.step ?? 9)).map((s) => (
                                 <Button

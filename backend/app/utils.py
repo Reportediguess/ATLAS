@@ -28,7 +28,7 @@ def as_float(value: Any, fallback: float = 0.0) -> float:
         return fallback
 
 
-def public_user(row: Any, volunteer_id: str | None = None) -> dict[str, Any]:
+def public_user(row: Any, volunteer_id: str | None = None, volunteer_verification: str | None = None) -> dict[str, Any]:
     role = row["role"]
     labels = {
         "user": "Community member",
@@ -45,6 +45,8 @@ def public_user(row: Any, volunteer_id: str | None = None) -> dict[str, Any]:
         "language": row["language"] or "en",
         "homeLocationId": row["home_location_id"] or "mumbai",
         "volunteerId": volunteer_id,
+        # None for community members, otherwise "pending" / "verified" / "suspended".
+        "volunteerVerification": volunteer_verification,
         "isDemo": True,
         "createdAt": row["created_at"],
     }

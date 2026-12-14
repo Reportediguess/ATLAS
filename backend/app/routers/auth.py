@@ -34,8 +34,15 @@ class RegisterPayload(BaseModel):
 
 
 def _with_volunteer(conn, row) -> dict:
-    volunteer = conn.execute("SELECT id FROM volunteers WHERE user_id = ?", (row["id"],)).fetchone()
-    return public_user(row, volunteer["id"] if volunteer else None)
+    volunteer = conn.execute(
+        "SELECT id, verification FROM volunteers WHERE user_id = ?",
+        (row["id"],),
+    ).fetchone()
+    return public_user(
+        row,
+        volunteer["id"] if volunteer else None,
+        volunteer["verification"] if volunteer else None,
+    )
 
 
 @router.post("/login")
@@ -80,6 +87,27 @@ def register(payload: RegisterPayload):
                 iso(),
             ),
         )
+        if payload.role == "volunteer":
+            # Self-registration never grants operational status. The profile is
+            # created as pending and unavailable until an administrator verifies
+            # it, and no assignment or SOS action is possible before then.
+            conn.execute(
+                """
+                INSERT INTO volunteers
+                    (id, user_id, name, city, district, state, lat, lon, verification,
+                     verification_note, availability, skills, languages, completed_missions,
+                     rating, joined, response_radius_km, phone_masked)
+                VALUES (?, ?, ?, '', '', '', 0, 0, 'pending',
+                        'Self-registered profile awaiting administrator verification.',
+                        'offline', '[]', '[]', 0, NULL, ?, 0, '')
+                """,
+                (
+                    f"vol-{uuid.uuid4().hex[:10]}",
+                    user_id,
+                    payload.name.strip(),
+                    iso(),
+                ),
+            )
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         user = _with_volunteer(conn, row)
     return {"token": create_token(user), "user": user, "demo": True}

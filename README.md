@@ -81,13 +81,21 @@ and local authorities.
 - Filters, detail view and notification menu.
 
 ### Emergency SOS
+- Prominent red **Emergency SOS** action on the dashboard, in the sidebar and in
+  fast actions.
+- Categories: Flood, Earthquake, Fire, Cyclone, Landslide, Heatwave, Medical,
+  General and Other.
+- Confirmation review before saving; optional location and contact details.
 - Offline-first write to **IndexedDB** before any delivery attempt.
-- Original device timestamp preserved; status starts as `PENDING — OFFLINE` when needed.
+- Original device timestamp preserved; status starts as `PENDING_OFFLINE` when needed.
 - Client-generated UUID used as an idempotency key (`client_id`); the backend
   returns the existing record on retry instead of duplicating it.
-- `SENT` appears only after backend receipt; `ACKNOWLEDGED` only after a backend
-  acknowledgement.
-- Deliberate `tel:112` dialler action.
+- `SENT_TO_SERVER` appears only after backend receipt; `ACKNOWLEDGED` only after a
+  backend acknowledgement.
+- Bundled **offline guides** for flood, earthquake, fire, cyclone, landslide,
+  heatwave and general emergencies (before / during / after).
+- Deliberate `tel:112` dialler action and a one-tap call to a saved emergency
+  contact.
 - Emergency profile (blood group, allergies, medicines, contact) stored locally.
 - Clear explanation that remote notification is not connected in the demo.
 
@@ -109,14 +117,19 @@ and local authorities.
   geography, programming, everyday questions and ATLAS-specific data.
 - Two clearly separated engines:
   - **Generative** — an OpenAI-compatible model configured on the backend, with
-    retrieval, read-only ATLAS tools and streaming (SSE).
-  - **Offline knowledge** — the honest default when no model is configured.
-    Answers come from bundled preparedness guidance, the dashboard context and a
-    safe local calculator, and are labelled *not a language model*.
-- Conversation memory (last 12 messages), new chat, history, clear, stop,
-  regenerate, retry, copy, Markdown/code/tables and suggested prompts.
-- Source attribution for retrieved guidance, visible tool usage and provider
-  fallback labels. No precise coordinates are sent to the model.
+    retrieval, the dashboard context, streaming (SSE) and optional read-only
+    ATLAS tools. This build is verified against local Ollama `qwen3.5:0.8b`.
+  - **Offline knowledge** — used only when no model is configured. Answers come
+    from bundled preparedness guidance, the dashboard context and a safe local
+    calculator, and are labelled *not a language model*.
+- The permanent ATLAS persona prompt lives on the backend and is the first system
+  message for every model call. Conversation memory (last 12 messages), new chat,
+  history, clear, stop, regenerate, retry, copy, Markdown/code/tables and
+  suggested prompts.
+- Source attribution for retrieved guidance and visible tool usage. No precise
+  coordinates, contact details or private SOS text are sent to the model.
+- If a configured model is unreachable, ATLAS reports the real connection error
+  and does **not** substitute a prewritten answer.
 - See [`AI-IMPLEMENTATION.md`](AI-IMPLEMENTATION.md) for architecture, provider
   setup and the online/offline contract.
 
@@ -234,13 +247,19 @@ conservative.
 | `ATLAS_WEATHER_CACHE_SECONDS` | `600` | In-process weather cache TTL. Manual refresh bypasses it. |
 | `ATLAS_GEOCODE_CACHE_SECONDS` | `86400` | In-process geocoding cache TTL. |
 | `ATLAS_OPEN_METEO_GEOCODING_BASE` | Open-Meteo geocoding | Place-search endpoint used by `/api/geocode`. |
-| `ATLAS_LLM_API_KEY` | empty | Enables the generative assistant. Backend only. |
+| `ATLAS_LLM_API_KEY` | empty | Provider key (backend only). Optional for a local model — see below. |
 | `ATLAS_LLM_MODEL` | empty | Model name for the OpenAI-compatible endpoint. |
 | `ATLAS_LLM_BASE_URL` | `https://api.openai.com/v1` | Any OpenAI-compatible base URL. |
 | `ATLAS_LLM_TIMEOUT` | `30` | Provider timeout in seconds. |
 | `ATLAS_LLM_MAX_TOKENS` | `900` | Answer token cap. |
 | `ATLAS_LLM_STREAM` | `true` | Stream tokens over SSE. |
-| `ATLAS_LLM_TOOLS` | `true` | Allow read-only ATLAS tools. |
+| `ATLAS_LLM_TOOLS` | `true` | Allow read-only ATLAS tools. Set `false` for small models. |
+| `ATLAS_OLLAMA_NATIVE` | `true` | Use Ollama's native `/api/chat` for a loopback Ollama on the default port. |
+| `ATLAS_OLLAMA_PORT` | `11434` | Port that triggers the native Ollama transport. |
+| `ATLAS_OLLAMA_NUM_CTX` | `8192` | Context window requested from Ollama. |
+| `ATLAS_AI_PROMPT_CONTEXT_CHARS` | `3200` | Compact dashboard context placed in the prompt. |
+| `ATLAS_AI_PROMPT_HISTORY_CHARS` | `1500` | Total conversation-history characters in the prompt. |
+| `ATLAS_AI_PROMPT_REFERENCE_CHARS` | `1100` | Retrieved reference text placed in the prompt. |
 | `ATLAS_AI_RATE_LIMIT_PER_MINUTE` | `10` | Per-user minute limit. |
 | `ATLAS_AI_DAILY_LIMIT` | `250` | Per-user daily limit. |
 | `ATLAS_AI_MAX_MESSAGE_CHARS` | `4000` | Maximum question length. |
@@ -249,6 +268,25 @@ conservative.
 
 To point the frontend at a remote API, set `VITE_API_URL` at build/dev time
 (e.g. `VITE_API_URL=https://api.example.com/api`).
+
+**Free local model (no API key).** The assistant can run a local
+OpenAI-compatible server. Install [Ollama](https://ollama.com), pull a model
+(`ollama pull qwen3.5:0.8b`), then set only:
+
+```
+ATLAS_LLM_BASE_URL=http://127.0.0.1:11434/v1
+ATLAS_LLM_MODEL=qwen3.5:0.8b
+ATLAS_LLM_TIMEOUT=120
+ATLAS_LLM_TOOLS=false
+```
+
+A loopback base URL is allowed without `ATLAS_LLM_API_KEY`. Restart the backend;
+`/api/ai/status` should report `engine: generative`, `provider:
+local-openai-compatible`, `reachable: true`. For loopback Ollama the backend uses
+the native `/api/chat` transport with `think: false`, so a reasoning model does
+not spend its whole token budget on hidden thinking, and it requests an 8192
+token context instead of Ollama's 4096 default. This is the fastest way to make
+the assistant answer general questions on your own machine without a paid key.
 
 ### 6.1 Map tiles
 
@@ -332,17 +370,57 @@ result is **not** calibrated against outcomes and **not** a probability.
 
 ---
 
-## 9. SOS delivery semantics
+## 9. SOS architecture and delivery semantics
 
-1. The request is written to IndexedDB with a client-generated UUID and the
-   original timestamp.
-2. If offline (or in a local-only session), it stays `PENDING — OFFLINE`.
-3. Retries reuse the same `client_id`. The backend has a `UNIQUE (client_id)`
-   constraint and returns the existing record, so retries cannot duplicate.
-4. `SENT` is shown only after the backend responds with a record.
-5. `ACKNOWLEDGED` is shown only after `POST /api/sos/{id}/acknowledge`.
-6. The app states plainly that **no emergency service is contacted** by this
-   demonstration, and offers a separate `tel:112` action.
+**Flow.** A prominent red **Emergency SOS** action is available in the sidebar,
+on the dashboard header and inside the fast-actions panel. It opens the SOS
+workspace, where the user picks a category (Flood, Earthquake, Fire, Cyclone,
+Landslide, Heatwave, Medical, General, Other), writes a description, optionally
+attaches a location and contact details, and reviews everything before saving.
+
+**Storage and sync.**
+
+1. The request is written to IndexedDB (`atlas-offline` → `sos`) with a
+   client-generated UUID, the original timestamp and a local status.
+2. If offline (or in a local-only session), it stays `PENDING_OFFLINE`; nothing
+   leaves the device and nothing is ever shown as delivered.
+3. On reconnect (`online` event, tab visibility, 15 s retry loop) queued records
+   are flushed. Retries reuse the same `client_id`; the backend has a
+   `UNIQUE (client_id)` constraint and returns the existing record, so retries
+   cannot duplicate.
+4. Transient failures (0, 408, 425, 429, 5xx) receive exponential backoff with
+   jitter (≈5 s → 5 min cap). Permanent 4xx errors stop automatic retries and
+   show an explanation.
+5. Status advances only on a real backend response. The backend exposes a
+   `deliveryStage` token for each record.
+
+**Delivery states.**
+
+| Stage | Meaning |
+| --- | --- |
+| `PENDING` / `PENDING_OFFLINE` | Stored on this device; not transmitted. |
+| `SYNCING` | A delivery attempt is in progress. |
+| `SENT_TO_SERVER` | The backend confirmed receipt. |
+| `AVAILABLE_TO_VOLUNTEERS` | Matched verified volunteers can see it in the in-app inbox. |
+| `ACCEPTED` | A verified volunteer accepted it. |
+| `ACKNOWLEDGED` | The assigned volunteer acknowledged it. |
+| `COMPLETED` / `CANCELLED` | Closed by the assigned volunteer/admin or the requester. |
+| `DELIVERY_FAILED` | Permanent delivery error; retry or call 112. |
+
+Operational detail states `en_route` and `on_scene` are also recorded by the
+assigned volunteer. The app states plainly that **no emergency service is
+contacted** by this demonstration, and offers a separate `tel:112` action.
+
+**Privacy.** Volunteer inboxes show an approximate area only. Three independent
+consents — precise location, contact details, and the emergency medical profile —
+are required before the assigned responder can see each category. Revoking a
+consent takes effect on the next API call, even for a volunteer who was already
+assigned. The requester's SOS list is scoped to the caller; volunteers only see
+their own records or records assigned to them. Every sensitive read and every
+denied attempt is written to a privacy-safe audit trail (actor, action, record,
+outcome and category names only — never medical text, phone numbers, emails or
+coordinates). Self-registered volunteer accounts start as **pending** and
+**offline**; only an administrator-approved profile can work the inbox.
 
 ---
 
@@ -354,7 +432,7 @@ All endpoints are under `/api`.
 | --- | --- | --- | --- |
 | GET | `/health` | — | Service, data mode and AI engine status. |
 | POST | `/auth/login` | — | Email + password → JWT and user. |
-| POST | `/auth/register` | — | Create a community or volunteer account. |
+| POST | `/auth/register` | — | Create a community account; volunteer registration creates a pending profile. |
 | GET | `/auth/me` | Bearer | Current user. |
 | GET | `/weather` | — | Weather bundle (`lat`, `lon`, `location_id`, `name`, `state`). |
 | GET | `/risk` | — | Six hazard indices with factors and coverage. |
@@ -365,16 +443,25 @@ All endpoints are under `/api`.
 | POST | `/requests` | Bearer | Create an assistance request. |
 | PATCH | `/requests/{id}` | Bearer | Volunteer status or requester cancellation, with role checks. |
 | POST | `/sos` | Bearer | Idempotent SOS receipt. |
-| GET | `/sos` | Bearer | SOS records visible to the role. |
-| POST | `/sos/{id}/acknowledge` | Volunteer/Admin | Acknowledge an SOS record. |
+| GET | `/sos` | Bearer | SOS records visible to the caller, serialized for that viewer. |
+| GET | `/sos/{id}` | Bearer | One SOS record, 403 unless the caller is the owner, admin or assigned responder. |
+| POST | `/sos/{id}/consent` | Requester | Grant or revoke location, contact or medical consent independently. |
+| GET | `/sos/inbox` | Verified volunteer | Matched SOS inbox (approximate area until assigned + consented). |
+| POST | `/sos/{id}/accept` | Verified volunteer | Accept an unassigned request. |
+| POST | `/sos/{id}/decline` | Verified volunteer | Decline and suppress re-matching. |
+| POST | `/sos/{id}/acknowledge` | Verified volunteer | Acknowledge an assigned SOS. |
+| POST | `/sos/{id}/status` | Assigned volunteer/Admin | `en_route`, `on_scene`, `completed` or `cancelled`. |
+| POST | `/sos/{id}/cancel` | Requester/Admin | Cancel a non-completed SOS. |
 | POST | `/ai/chat` | Bearer | Context-grounded assistant response (JSON). |
 | POST | `/ai/chat/stream` | Bearer | Same request, streamed as SSE events. |
 | GET | `/ai/status` | — | Discloses the active engine, model, knowledge and limits. |
 | GET | `/ai/usage` | Bearer | Per-user request/token counters for today. |
 
-Role authorization is enforced server-side: only volunteers/admins can accept
-or change response status, only the requester or an admin can cancel, and only
-volunteers/admins can acknowledge an SOS.
+Role authorization is enforced server-side: only verified volunteers/admins can
+accept or change response status, only the requester or an admin can cancel, and
+only verified volunteers/admins can acknowledge an SOS. A client-supplied
+volunteer id is only accepted when it matches the caller's own approved profile;
+display names always come from the database.
 
 ---
 
@@ -391,14 +478,19 @@ Run through this after installation:
 - [ ] Filter historical events and open the replay with sources.
 - [ ] Create an assistance request; view it under “My requests”.
 - [ ] As the volunteer, accept it and advance `en_route → on_scene → completed`.
-- [ ] Create an SOS with the backend online; confirm `SENT`/`ACKNOWLEDGED` only after responses.
-- [ ] Create an SOS offline; confirm `PENDING — OFFLINE` and retry after reconnecting.
+- [ ] Create an SOS with the backend online; confirm `SENT_TO_SERVER`/`ACKNOWLEDGED` only after responses.
+- [ ] Create an SOS offline; confirm `PENDING_OFFLINE`, refresh the page, reconnect, and confirm the queued record syncs exactly once.
+- [ ] Submit a Heatwave SOS and confirm it is stored as Heatwave (not General).
+- [ ] Open the offline guides and check flood, earthquake, fire, cyclone, landslide, heatwave and general.
 - [ ] Toggle volunteer location sharing and use “Stop all location sharing”.
 - [ ] Export a PDF and at least one CSV; check the embedded date/location/provenance.
 - [ ] Ask the assistant a flood-risk question in English and Hindi.
 - [ ] Ask a general question (e.g. “explain photosynthesis”) and confirm the
-      engine label says *offline knowledge* when no model is configured.
-- [ ] Ask “what is 17*23+5?” and confirm the local calculator returns 396.
+      header says *LLM connected* and the answer is labelled *LLM · grounded*.
+- [ ] Stop the Ollama server and confirm the assistant reports a real connection
+      error (no prewritten fallback answer), then restart it and retry.
+- [ ] Ask “what is the current wildfire risk index?” and confirm the answer uses
+      the dashboard value and calls it uncalibrated, not an official warning.
 - [ ] Stop a response mid-stream, then regenerate it.
 - [ ] Confirm retrieved sources and any tool names are shown under the answer.
 - [ ] Reload the page and confirm conversation history is restored locally.
@@ -419,9 +511,11 @@ Run through this after installation:
   disputed or revised.
 - Volunteer profiles, requests and acknowledgements are fictional demonstration
   records; no real person is contacted or tracked.
-- The generative assistant is optional and may be wrong; every response carries
-  a disclaimer. With no provider configured, ATLAS explicitly runs an offline
-  knowledge mode and never presents it as a language-model answer.
+- The generative assistant may be wrong; every response carries a disclaimer.
+  With no provider configured, ATLAS explicitly runs an offline knowledge mode
+  and never presents it as a language-model answer. If a configured model is
+  unreachable, ATLAS reports the real connection error instead of substituting
+  prewritten text.
 - Assistant rate limits are per user; the daily counter is persisted, the minute
   window is in-process (single-worker demo server).
 - No live IMD/NDMA/CAP warning feed is connected to the assistant; alert content

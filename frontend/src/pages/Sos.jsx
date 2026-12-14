@@ -63,6 +63,7 @@ const HAZARD_OPTIONS = [
   { value: 'Fire', label: 'Fire', icon: 'Flame' },
   { value: 'Cyclone', label: 'Cyclone / severe wind', icon: 'Tornado' },
   { value: 'Landslide', label: 'Landslide / debris flow', icon: 'Mountain' },
+  { value: 'Heatwave', label: 'Heatwave / extreme heat', icon: 'ThermometerSun' },
   { value: 'Medical', label: 'Medical emergency', icon: 'HeartPulse' },
   { value: 'Other', label: 'Other / not sure', icon: 'LifeBuoy' },
 ]
@@ -82,7 +83,7 @@ function GuideIcon({ name, ...props }) {
 
 export default function Sos() {
   const { user, token } = useAuth()
-  const { queue, pendingCount, acknowledgedCount, profile, online, syncing, storageError, nextRetryAt, lastSyncAt, createSos, retry, cancel, remove, saveProfile, flush } = useSos()
+  const { queue, pendingCount, acknowledgedCount, profile, online, syncing, storageError, nextRetryAt, lastSyncAt, createSos, retry, cancel, remove, saveProfile, updateConsent, flush } = useSos()
   const { location, lastKnown, requestDeviceLocation } = useLocation()
   const { push } = useToast()
 
@@ -95,6 +96,8 @@ export default function Sos() {
     contactName: user?.name || '',
     contactPhone: '',
     consentVolunteerLocation: false,
+    consentContact: false,
+    consentMedical: false,
     useDevice: false,
   })
   const [acknowledged, setAcknowledged] = useState(false)
@@ -193,8 +196,27 @@ export default function Sos() {
     }
   }
 
-  const attemptSync = async () => {
-    if (isLocalOnly) {
+  const toggleConsent = async (record, key) => {
+    if (!record.serverId) return
+    const current =
+      key === 'location'
+        ? record.consentVolunteerLocation
+        : key === 'contact'
+          ? record.consentContact
+          : record.consentMedical
+    try {
+      await updateConsent(record.serverId, { [key]: !current })
+      push({
+        title: 'Consent updated on the server',
+        message: `${key === 'location' ? 'Location' : key === 'contact' ? 'Contact' : 'Medical'} sharing is now ${!current ? 'granted' : 'revoked'} for this request.`,
+        type: 'success',
+      })
+    } catch (error) {
+      push({ title: 'Could not update consent', message: error.message, type: 'error' })
+    }
+  }
+
+  const attemptSync = async () => {    if (isLocalOnly) {
       push({
         title: 'Local demonstration session',
         message: 'Remote delivery is disabled. Sign in through the backend to attempt delivery; records remain stored on this device.',
@@ -384,9 +406,27 @@ export default function Sos() {
                   <Checkbox
                     checked={form.consentVolunteerLocation}
                     onChange={(v) => set('consentVolunteerLocation', v)}
-                    label="Share my approximate location with matched volunteers"
-                    description="Separate consent. If off, volunteers see only the area you typed in the request. You can change this later in Settings."
+                    label="Share my precise location with my assigned volunteer"
+                    description="Precise coordinates stay hidden from every volunteer until one is assigned and this consent is on. If off, the assigned volunteer sees only the area you typed. You can change this later on this page."
                     tone="cyan"
+                  />
+                  <Checkbox
+                    checked={form.consentContact}
+                    onChange={(v) => set('consentContact', v)}
+                    label="Share my contact details with the assigned volunteer"
+                    description="Name and phone number are withheld from every volunteer until one is assigned and this consent is on. Separate from location and medical consent."
+                    tone="cyan"
+                  />
+                  <Checkbox
+                    checked={form.consentMedical}
+                    onChange={(v) => set('consentMedical', v)}
+                    label="Share my emergency medical profile with the assigned volunteer"
+                    description={
+                      profile
+                        ? 'Blood group, allergies, conditions and medicines. Emergency-contact fields are still governed by the contact consent above.'
+                        : 'No emergency profile is saved yet, so there is nothing to share. Create one from the profile panel below.'
+                    }
+                    tone="amber"
                   />
                 </div>
               </div>
@@ -445,11 +485,13 @@ export default function Sos() {
                 {[
                   ['pending_offline', 'Saved on this device. No message has left it.'],
                   ['queued', 'Waiting for a delivery attempt. Still not delivered.'],
-                  ['sent', 'The backend confirmed receipt. This is not rescue confirmation.'],
+                  ['sending', 'Attempting delivery to the backend. Not yet confirmed.'],
+                  ['sent', 'Backend confirmed receipt and made it AVAILABLE_TO_VOLUNTEERS. This is not rescue confirmation.'],
                   ['accepted', 'A verified volunteer accepted the request in the app. Help is not guaranteed.'],
+                  ['acknowledged', 'The assigned volunteer acknowledged the request in the app. Not official dispatch.'],
                   ['en_route', 'The assigned volunteer reports they are travelling. Not independently verified.'],
                   ['completed', 'The volunteer marked the assistance complete. Not verified by ATLAS.'],
-                  ['failed', 'Delivery stopped. Read the message and retry, or call 112.'],
+                  ['failed', 'DELIVERY_FAILED. Read the message and retry, or call 112.'],
                 ].map(([status, text]) => (
                   <div key={status} className="flex items-start gap-2">
                     <Badge tone={STATUS_TONE[status]} className="mt-0.5 shrink-0">{SOS_STATUS[status].label}</Badge>
@@ -574,8 +616,33 @@ export default function Sos() {
                           {record.serverId && (
                             <p className="mono mt-1 text-[8px] text-atlas-faint">
                               Server record: {record.serverId} · status {record.serverStatus || 'received'}
-                              {record.deliveryStatus ? ` · ${record.deliveryStatus}` : ''}
+                              {record.deliveryStage ? ` · ${record.deliveryStage}` : record.deliveryStatus ? ` · ${record.deliveryStatus}` : ''}
                             </p>
+                          )}
+                          {record.serverId && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                              <span className="text-[8px] uppercase tracking-[0.08em] text-atlas-faint">Sharing</span>
+                              {[
+                                ['location', 'Location', record.consentVolunteerLocation],
+                                ['contact', 'Contact', record.consentContact],
+                                ['medical', 'Medical', record.consentMedical],
+                              ].map(([key, label, active]) => (
+                                <button
+                                  key={key}
+                                  type="button"
+                                  onClick={() => toggleConsent(record, key)}
+                                  title={active ? `Revoke ${label.toLowerCase()} sharing on the server` : `Grant ${label.toLowerCase()} sharing on the server`}
+                                  className={cn(
+                                    'rounded border px-1.5 py-0.5 text-[8px] transition-colors',
+                                    active
+                                      ? 'border-atlas-cyan/30 bg-atlas-cyan/[0.08] text-atlas-cyan hover:border-atlas-cyan/50'
+                                      : 'border-white/[0.08] bg-white/[0.02] text-atlas-faint hover:border-white/20 hover:text-slate-200',
+                                  )}
+                                >
+                                  {label}: {active ? 'shared' : 'withheld'}
+                                </button>
+                              ))}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -681,6 +748,20 @@ export default function Sos() {
             <Panel>
               <PanelHeader title="Emergency contacts" eyebrow="Tap to open the dialler" icon={Phone} dense />
               <div className="space-y-1 p-2">
+                {profile?.emergencyContactPhone && (
+                  <a
+                    href={`tel:${profile.emergencyContactPhone}`}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-atlas-cyan/25 bg-atlas-cyan/[0.05] px-2.5 py-2 transition-colors hover:border-atlas-cyan/45"
+                  >
+                    <span className="min-w-0">
+                      <span className="block text-[10px] font-medium text-atlas-cyan">
+                        {profile.emergencyContactName || 'My emergency contact'}
+                      </span>
+                      <span className="block truncate text-[8px] text-atlas-faint">Saved on this device · tap to call</span>
+                    </span>
+                    <Phone size={13} className="shrink-0 text-atlas-cyan" />
+                  </a>
+                )}
                 {LOCAL_EMERGENCY_CONTACTS.map((c) => (
                   <a
                     key={c.id}
@@ -784,7 +865,19 @@ export default function Sos() {
               <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
                 <p className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">Volunteer location sharing</p>
                 <p className="mt-0.5 text-[10px] text-slate-200">
-                  {reviewPayload.consentVolunteerLocation ? 'Consent given for matched responders' : 'Not shared — approximate area only'}
+                  {reviewPayload.consentVolunteerLocation ? 'Consent given — precise point shared after assignment' : 'Not shared — approximate area only'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                <p className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">Contact sharing</p>
+                <p className="mt-0.5 text-[10px] text-slate-200">
+                  {reviewPayload.consentContact ? 'Consent given — contact details after assignment' : 'Withheld from volunteers'}
+                </p>
+              </div>
+              <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                <p className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">Medical profile sharing</p>
+                <p className="mt-0.5 text-[10px] text-slate-200">
+                  {reviewPayload.consentMedical && profile ? 'Consent given — medical profile after assignment' : 'Withheld from volunteers'}
                 </p>
               </div>
             </div>

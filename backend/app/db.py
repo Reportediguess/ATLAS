@@ -167,6 +167,31 @@ CREATE TABLE IF NOT EXISTS ai_events (
 );
 
 CREATE INDEX IF NOT EXISTS idx_ai_events_user_time ON ai_events(user_id, created_at);
+
+/* Append-only, privacy-safe security audit trail. Only the actor, action,
+   resource identifier, outcome and a coarse category list are stored. Medical
+   values, phone numbers, email addresses and coordinates must never be written
+   here. */
+CREATE TABLE IF NOT EXISTS security_audit (
+    id TEXT PRIMARY KEY,
+    actor_id TEXT,
+    actor_role TEXT,
+    action TEXT NOT NULL,
+    resource_type TEXT NOT NULL,
+    resource_id TEXT DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT 'allowed',
+    detail TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_security_audit_time ON security_audit(created_at);
+CREATE INDEX IF NOT EXISTS idx_security_audit_actor ON security_audit(actor_id, created_at);
+
+/* Schema version bookkeeping for additive migrations. */
+CREATE TABLE IF NOT EXISTS schema_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -177,7 +202,21 @@ SOS_MIGRATION_COLUMNS = {
     "assigned_volunteer_name": "TEXT",
     "accepted_at": "TEXT",
     "updated_at": "TEXT",
+    # Granular, per-category consent. Existing rows default to no consent for
+    # the new categories; consent is never granted retroactively.
+    "consent_contact": "INTEGER NOT NULL DEFAULT 0",
+    "consent_medical": "INTEGER NOT NULL DEFAULT 0",
+    "consent_location_at": "TEXT",
+    "consent_contact_at": "TEXT",
+    "consent_medical_at": "TEXT",
+    "consent_updated_at": "TEXT",
 }
+
+REQUEST_MIGRATION_COLUMNS = {
+    "contact_consent_at": "TEXT",
+}
+
+SCHEMA_VERSION = 2
 
 
 def connect() -> sqlite3.Connection:
@@ -222,12 +261,27 @@ def init_db() -> None:
 
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
-    """Bring an existing SQLite file forward without deleting demo data."""
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(sos)").fetchall()}
-    for column, kind in SOS_MIGRATION_COLUMNS.items():
-        if column not in existing:
-            conn.execute(f"ALTER TABLE sos ADD COLUMN {column} {kind}")
+    """Bring an existing SQLite file forward without deleting demo data.
+
+    Every step is additive. Old SOS rows keep their stored ``consent_location``
+    value; the new contact and medical consents default to *not granted* and are
+    never inferred from the old location flag.
+    """
+    _add_missing_columns(conn, "sos", SOS_MIGRATION_COLUMNS)
+    _add_missing_columns(conn, "requests", REQUEST_MIGRATION_COLUMNS)
     conn.execute("UPDATE sos SET updated_at = COALESCE(updated_at, received_at)")
+    conn.execute(
+        "INSERT INTO schema_meta (key, value) VALUES ('version', ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (str(SCHEMA_VERSION),),
+    )
+
+
+def _add_missing_columns(conn: sqlite3.Connection, table: str, columns: dict[str, str]) -> None:
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    for column, kind in columns.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {kind}")
 
 
 def row_to_dict(row: sqlite3.Row | None) -> dict[str, Any] | None:

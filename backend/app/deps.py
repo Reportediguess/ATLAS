@@ -39,8 +39,12 @@ def current_user_optional(authorization: str | None = Header(default=None)) -> d
         row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="This account no longer exists.")
-        volunteer = conn.execute("SELECT id FROM volunteers WHERE user_id = ?", (user_id,)).fetchone()
-        return public_user(row, volunteer["id"] if volunteer else None)
+        volunteer = conn.execute("SELECT id, verification FROM volunteers WHERE user_id = ?", (user_id,)).fetchone()
+        return public_user(
+            row,
+            volunteer["id"] if volunteer else None,
+            volunteer["verification"] if volunteer else None,
+        )
 
 
 def current_user(user: dict[str, Any] | None = Depends(current_user_optional)) -> dict[str, Any]:

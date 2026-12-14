@@ -82,11 +82,25 @@ LLM_EMBEDDING_MODEL = os.getenv("ATLAS_LLM_EMBEDDING_MODEL", "").strip()
 # This value is informational and is shown in the status endpoint.
 LOCAL_LLM_BASE_URL = os.getenv("ATLAS_LOCAL_LLM_BASE_URL", "http://127.0.0.1:11434/v1").rstrip("/")
 
+# Ollama's OpenAI-compatible endpoint cannot disable a reasoning model's
+# thinking pass or set its context window. For a loopback Ollama on its default
+# port the backend uses Ollama's native /api/chat instead (think: false and a
+# larger num_ctx), which avoids empty answers from reasoning-only responses.
+OLLAMA_NATIVE = _bool("ATLAS_OLLAMA_NATIVE", True)
+OLLAMA_PORT = _int("ATLAS_OLLAMA_PORT", 11434)
+OLLAMA_NUM_CTX = _int("ATLAS_OLLAMA_NUM_CTX", 8192)
+
 # Assistant request limits. These apply per authenticated user.
 AI_MAX_MESSAGE_CHARS = _int("ATLAS_AI_MAX_MESSAGE_CHARS", 4000)
 AI_MAX_HISTORY_MESSAGES = _int("ATLAS_AI_MAX_HISTORY_MESSAGES", 12)
 AI_MAX_CONTEXT_CHARS = _int("ATLAS_AI_MAX_CONTEXT_CHARS", 14000)
 AI_MAX_TOOL_ROUNDS = _int("ATLAS_AI_MAX_TOOL_ROUNDS", 3)
+# Prompt-side budgets. Ollama serves qwen3.5:0.8b with a 4096-token context by
+# default, so the assembled prompt must stay well below that even though the
+# API accepts a larger dashboard payload. Raise these for long-context models.
+AI_PROMPT_CONTEXT_CHARS = _int("ATLAS_AI_PROMPT_CONTEXT_CHARS", 3200)
+AI_PROMPT_HISTORY_CHARS = _int("ATLAS_AI_PROMPT_HISTORY_CHARS", 1500)
+AI_PROMPT_REFERENCE_CHARS = _int("ATLAS_AI_PROMPT_REFERENCE_CHARS", 1100)
 AI_RATE_LIMIT_PER_MINUTE = _int("ATLAS_AI_RATE_LIMIT_PER_MINUTE", 10)
 AI_DAILY_LIMIT = _int("ATLAS_AI_DAILY_LIMIT", 250)
 AI_USAGE_RETENTION_DAYS = _int("ATLAS_AI_USAGE_RETENTION_DAYS", 30)
