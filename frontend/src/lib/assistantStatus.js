@@ -128,9 +128,10 @@ export function resolveAssistantStatus({ connection, engineStatus, browserModel 
     }
   }
   if (browser.status === 'unsupported' || browser.status === 'unavailable') {
+    const noAdapter = /no webgpu adapter|no available adapter|adapter.*not available|webgpu is not available/i.test(String(browser.error || ''))
     return {
       state: 'model-unavailable',
-      label: 'MODEL UNAVAILABLE',
+      label: noAdapter ? 'WEBGPU UNAVAILABLE' : 'MODEL UNAVAILABLE',
       detail: browser.error || 'WebGPU is not available in this browser',
       tone: 'amber',
       mode: 'browser',

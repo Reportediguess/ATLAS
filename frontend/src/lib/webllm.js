@@ -191,11 +191,23 @@ function explainLoadFailure(error) {
   return `The browser model could not be loaded${raw ? ` (${cleanText(raw, 160)})` : ''}. ATLAS is using bundled offline knowledge meanwhile.`
 }
 
+function isModelNotLoadedError(error) {
+  const raw = String(error?.message || error || '')
+  const name = String(error?.name || '')
+  return /ModelNotLoadedError/i.test(name) || /model not loaded|not loaded before/i.test(raw)
+}
+
 function explainGenerationFailure(error) {
   const raw = String(error?.message || error || '').trim()
   const lower = raw.toLowerCase()
+  if (isModelNotLoadedError(error)) {
+    return 'The browser AI engine was not initialized (the model is not loaded). It was reset; press Retry to load it again, or continue with offline knowledge mode.'
+  }
   if (/out of memory|oom|device lost|device.*lost|destroyed/.test(lower)) {
     return 'The browser model stopped because WebGPU memory was exhausted or the GPU device was lost. The model was unloaded; retry to load it again.'
+  }
+  if (/no webgpu adapter|no available adapter|adapter.*not available|requestadapter.*null/i.test(lower)) {
+    return 'No WebGPU adapter is available on this device, so the browser model cannot run. ATLAS will use bundled offline knowledge instead.'
   }
   if (/empty answer/.test(lower)) {
     return 'The browser model returned an empty answer. Please try rephrasing or retry.'
@@ -203,16 +215,37 @@ function explainGenerationFailure(error) {
   return `Browser model generation failed${raw ? ` (${cleanText(raw, 160)})` : ''}.`
 }
 
+function resetEngineState(status = 'unavailable', error = null) {
+  const w = workerRef
+  engine = null
+  workerRef = null
+  loadPromise = null
+  generating = false
+  try { w?.terminate() } catch { /* ignore */ }
+  setState({
+    status,
+    supported: status === 'unsupported' ? false : state.supported,
+    error,
+    progress: 0,
+    progressText: '',
+  })
+}
+
 /**
  * Create (or reuse) the worker-hosted WebLLM engine. The first call downloads
  * and compiles the model; later calls resolve immediately from the loaded engine
- * and WebLLM's persistent cache.
+ * and WebLLM's persistent cache. READY is only reported after a real engine
+ * instance is created.
  */
 export async function loadBrowserModel() {
   if (engine) {
-    if (state.status !== 'generating') setState({ status: 'ready' })
+    // Only report READY when we actually hold an initialized engine instance.
+    if (state.status !== 'generating') {
+      setState({ status: 'ready', error: null })
+    }
     return engine
   }
+  // Prevent duplicate/concurrent initialization.
   if (loadPromise) return loadPromise
 
   loadPromise = (async () => {
@@ -285,20 +318,11 @@ export async function loadBrowserModel() {
       })
       return engine
     } catch (err) {
-      engine = null
-      workerRef = null
-      try {
-        worker?.terminate()
-      } catch {
-        // Ignore worker termination errors.
-      }
       const message = explainLoadFailure(err)
-      setState({
-        status: 'unavailable',
-        progress: 0,
-        progressText: '',
-        error: message,
-      })
+      const lower = String(err?.message || err || '').toLowerCase()
+      const unsupported = /no webgpu adapter|no available adapter|adapter.*not available|webgpu is not available|not supported|unsupported/.test(lower)
+      // Never leave a half-initialized engine behind; reset so status is honest.
+      resetEngineState(unsupported ? 'unsupported' : 'unavailable', message)
       throw new BrowserModelError(message, 'load-failed')
     }
   })()
@@ -320,12 +344,17 @@ export async function loadBrowserModel() {
  */
 export async function generateBrowserReply({ messages, onDelta, signal }) {
   const eng = await loadBrowserModel()
+  if (!eng) {
+    resetEngineState('unavailable', 'The browser AI engine did not initialize. Please retry loading the model.')
+    throw new BrowserModelError('Browser AI engine is not initialized.', 'model-not-loaded')
+  }
   if (signal?.aborted) throw new DOMException('Generation stopped.', 'AbortError')
   if (generating) {
     throw new BrowserModelError('The browser model is already generating a response.', 'busy')
   }
 
   generating = true
+  // Only mark generating when we have a real initialized engine instance.
   setState({ status: 'generating', error: null, progress: 0 })
   let text = ''
   let fatal = false
@@ -365,7 +394,11 @@ export async function generateBrowserReply({ messages, onDelta, signal }) {
     }
     const message = explainGenerationFailure(err)
     const lower = String(err?.message || err || '').toLowerCase()
-    fatal = /out of memory|oom|device lost|device.*lost|destroyed/.test(lower)
+    // ModelNotLoadedError / missing adapter / device loss means the engine is
+    // not usable. Reset it so we never report READY with an uninitialized engine.
+    fatal =
+      isModelNotLoadedError(err) ||
+      /out of memory|oom|device lost|device.*lost|destroyed|no webgpu adapter|no available adapter|adapter.*not available/.test(lower)
     if (fatal) {
       engine = null
       loadPromise = null
@@ -375,12 +408,16 @@ export async function generateBrowserReply({ messages, onDelta, signal }) {
         // Ignore worker termination errors.
       }
       workerRef = null
-      setState({ status: 'unavailable', error: message, progress: 0, progressText: '' })
+      const fatalStatus = /no webgpu adapter|no available adapter|adapter.*not available/.test(lower)
+        ? 'unsupported'
+        : 'unavailable'
+      setState({ status: fatalStatus, supported: fatalStatus === 'unsupported' ? false : state.supported, error: message, progress: 0, progressText: '' })
     }
-    throw new BrowserModelError(message, 'generation-failed')
+    throw new BrowserModelError(message, fatal && isModelNotLoadedError(err) ? 'model-not-loaded' : 'generation-failed')
   } finally {
     generating = false
     if (state.status === 'generating') {
+      // Only report READY when a real engine instance is still initialized.
       setState({ status: fatal || !engine ? 'unavailable' : 'ready' })
     }
   }

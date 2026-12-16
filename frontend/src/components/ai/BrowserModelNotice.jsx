@@ -85,17 +85,23 @@ export function BrowserModelNotice({ compact = false }) {
   }
 
   if (status.state === 'model-unavailable') {
-    const canRetry = browserModel.supported === true
+    // Only offer retry when WebGPU is actually supported; a missing adapter
+    // (e.g. navigator.gpu.requestAdapter() returned null) cannot be fixed by retry.
+    const noAdapter = /no webgpu adapter|no available adapter|adapter.*not available|webgpu is not available/i.test(
+      String(browserModel.error || ''),
+    ) || browserModel.supported === false || browserModel.reason === 'no-adapter' || browserModel.reason === 'no-webgpu'
+    const canRetry = browserModel.supported === true && !noAdapter
     return (
       <div className={`flex shrink-0 items-start gap-1.5 ${shell}`}>
         <TriangleAlert size={iconSize} className="mt-0.5 shrink-0 text-atlas-amber" />
         <div className="min-w-0 flex-1">
           <p className={`${textSize} leading-relaxed text-atlas-amber/90`}>
-            <span className="font-semibold">MODEL UNAVAILABLE.</span>{' '}
+            <span className="font-semibold">{status.label || 'MODEL UNAVAILABLE'}.</span>{' '}
             {browserModel.error ||
               'WebGPU is not available in this browser, so the local model cannot run.'}{' '}
-            ATLAS is answering from bundled offline knowledge and the dashboard context. Use a
-            recent Chrome or Edge browser with WebGPU enabled and enough GPU memory for the model.
+            {noAdapter
+              ? 'ATLAS is using bundled offline knowledge and the dashboard context instead. (On some laptops, Chrome reports WebGPU but no usable adapter is exposed; a browser/GPU/driver update or a different browser may help.)'
+              : 'ATLAS is using bundled offline knowledge and the dashboard context until the model loads.'}
           </p>
           {canRetry && (
             <button
@@ -103,7 +109,7 @@ export function BrowserModelNotice({ compact = false }) {
               onClick={loadBrowserAI}
               className="mt-1 inline-flex items-center gap-1 rounded-md border border-atlas-amber/30 bg-atlas-amber/[0.08] px-2 py-1 text-[8.5px] font-medium text-atlas-amber transition-colors hover:bg-atlas-amber/[0.14]"
             >
-              <RefreshCw size={9} /> Retry model download
+              <RefreshCw size={9} /> Retry model load
             </button>
           )}
         </div>
