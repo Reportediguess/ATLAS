@@ -74,7 +74,7 @@ function Group({ label, children }) {
 
 export function Sidebar() {
   const { user, logout } = useAuth()
-  const { alertCount, dataMode, connection } = useData()
+  const { alertCount, dataMode, connection, weatherStatus } = useData()
   const { pendingCount } = useSos()
   const { volunteerQueue } = useRequests()
   const { openCount: inboxOpen } = useInbox()
@@ -224,10 +224,34 @@ export function Sidebar() {
             <Settings size={12} className="text-atlas-faint" />
           </button>
           <div className="mt-1 flex items-center justify-between px-2">
-            <div className="flex items-center gap-1.5">
-              {connection === 'offline' ? <WifiOff size={10} className="text-atlas-red" /> : <StatusDot tone={dataMode === 'live' ? 'green' : 'amber'} pulse />}
-              <span className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">
-                {connection === 'offline' ? 'Offline' : dataMode === 'live' ? 'Live provider' : 'Demo workspace'}
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5">
+                {connection === 'offline' ? (
+                  <WifiOff size={10} className="text-atlas-red" />
+                ) : (
+                  <StatusDot
+                    tone={connection === 'reconnecting' ? 'amber' : connection === 'online' ? 'green' : 'muted'}
+                    pulse={connection === 'online' || connection === 'reconnecting'}
+                  />
+                )}
+                <span className="text-[8px] uppercase tracking-[0.1em] text-atlas-faint">
+                  {connection === 'online'
+                    ? 'Backend online'
+                    : connection === 'reconnecting'
+                      ? 'Backend reconnecting'
+                      : connection === 'checking'
+                        ? 'Checking backend'
+                        : 'Backend offline'}
+                </span>
+              </div>
+              <span className="mt-0.5 block pl-4 text-[8px] uppercase tracking-[0.1em] text-atlas-faint/80">
+                {weatherStatus === 'live'
+                  ? 'Live weather'
+                  : weatherStatus === 'demo'
+                    ? 'Synthetic weather'
+                    : weatherStatus === 'checking'
+                      ? 'Weather checking'
+                      : 'Weather unavailable'}
               </span>
             </div>
             <button onClick={logout} className="rounded p-1 text-atlas-faint hover:bg-white/5 hover:text-atlas-red" aria-label="Sign out" title="Sign out">

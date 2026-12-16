@@ -31,6 +31,8 @@ import { useLocation } from '../../context/LocationContext'
 import { useSettings } from '../../context/SettingsContext'
 import { useToast } from '../../context/ToastContext'
 import { cn, copyText, relativeTime } from '../../lib/utils'
+import { resolveAssistantStatus } from '../../lib/assistantStatus'
+import { BrowserModelNotice } from '../ai/BrowserModelNotice'
 
 const PROMPTS_EN = [
   'Why is flood risk elevated here?',
@@ -73,6 +75,7 @@ export function ChatPanel() {
     retry,
     error,
     engineStatus,
+    browserModel,
     online,
     startNew,
     conversations,
@@ -84,10 +87,37 @@ export function ChatPanel() {
     togglePanel,
   } = useChat()
   const { location } = useLocation()
-  const { weather, risks, topRisk, alerts, dataMode, loading } = useData()
+  const { weather, risks, topRisk, alerts, dataMode, loading, connection } = useData()
   const { settings, setLanguage } = useSettings()
   const { push } = useToast()
   const hindi = settings.language === 'hi'
+  const assistantStatus = resolveAssistantStatus({ connection, engineStatus, browserModel })
+  const statusDetail =
+    assistantStatus.state === 'backend-model-ready'
+      ? engineStatus?.tools
+        ? `Backend model · ${engineStatus?.model || 'configured'} · tools`
+        : `Backend model · ${engineStatus?.model || 'configured'}`
+      : assistantStatus.state === 'model-ready'
+        ? 'On-device WebGPU · cached'
+        : assistantStatus.state === 'generating'
+          ? 'On-device WebGPU · streaming'
+          : assistantStatus.state === 'model-downloading'
+            ? `${Math.round((assistantStatus.progress || 0) * 100)}% downloaded`
+            : assistantStatus.state === 'model-idle'
+              ? 'Downloads once · about 1 GB'
+              : assistantStatus.state === 'webgpu-checking'
+                ? 'Checking WebGPU support'
+                : assistantStatus.state === 'offline-knowledge'
+                  ? 'Bundled guidance · no model'
+                  : assistantStatus.detail
+  const showBackendBanner =
+    !online ||
+    connection === 'offline' ||
+    connection === 'reconnecting' ||
+    engineStatus?.backendReachable === false ||
+    engineStatus?.statusUnavailable ||
+    (assistantStatus.mode === 'backend' && assistantStatus.state === 'model-unavailable') ||
+    assistantStatus.state === 'offline-knowledge'
   const [input, setInput] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [copiedId, setCopiedId] = useState(null)
@@ -182,16 +212,10 @@ export function ChatPanel() {
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <p className="text-[11.5px] font-semibold text-white">ATLAS AI</p>
-            {(lastAssistant ? lastAssistant.isGenerative : engineStatus?.isGenerative) ? (
-              <Badge tone="green">LLM connected</Badge>
-            ) : (
-              <Badge tone="violet">{engineStatus?.offlineMode === false ? 'Model unavailable' : 'Offline knowledge'}</Badge>
-            )}
+            <Badge tone={assistantStatus.tone}>{assistantStatus.label}</Badge>
           </div>
-          <p className="text-[8.5px] uppercase tracking-[0.1em] text-atlas-faint">
-            {lastAssistant?.isGenerative
-              ? engineStatus?.tools ? 'Grounded + tools' : 'Model · dashboard context'
-              : 'Bundled guidance · no model'}
+          <p className="truncate text-[8.5px] uppercase tracking-[0.1em] text-atlas-faint" title={assistantStatus.detail}>
+            {statusDetail}
           </p>
         </div>
         <IconButton label="Conversation history" size="sm" onClick={() => setHistoryOpen((v) => !v)}>
@@ -227,18 +251,26 @@ export function ChatPanel() {
         </button>
       </div>
 
-      {(!online || engineStatus?.offlineMode) && (
+      {showBackendBanner ? (
         <div className="flex shrink-0 items-start gap-1.5 border-b border-atlas-amber/15 bg-atlas-amber/[0.06] px-3 py-1.5">
           <WifiOff size={10} className="mt-0.5 shrink-0 text-atlas-amber" />
           <p className="text-[8.5px] leading-relaxed text-atlas-amber/90">
             {!online
-              ? 'You are offline. ATLAS can still use bundled guidance and the last dashboard data, but cannot reach a model.'
-              : engineStatus?.reachable === false
-                ? 'The assistant backend is unreachable. Answers fall back to local rules and bundled guidance until it reconnects.'
-                : 'Offline knowledge mode — no generative model is configured. Answers use bundled guidance and dashboard data.'}
+              ? 'You are offline. ATLAS keeps bundled guidance, the last dashboard data and any browser model already downloaded on this device; knowledge retrieval needs the backend.'
+              : connection === 'offline' || connection === 'reconnecting'
+                ? 'The ATLAS backend is unreachable, so knowledge retrieval and backend models are unavailable. A browser model already downloaded on this device can still answer locally.'
+                : engineStatus?.backendReachable === false
+                  ? 'The assistant backend is unreachable. A browser model already downloaded on this device can still answer locally; retrieval needs the backend.'
+                  : engineStatus?.statusUnavailable
+                    ? 'The backend is online, but the AI status endpoint did not respond. No model is confirmed; ATLAS will report any real generation error instead of inventing a reply.'
+                    : assistantStatus.mode === 'backend' && assistantStatus.state === 'model-unavailable'
+                      ? `The configured model${engineStatus?.model ? ` (${engineStatus.model})` : ''} is not reachable right now. ATLAS will report the connection error instead of generating a prewritten answer.`
+                      : 'Offline knowledge mode — no generative model is configured on the backend. Answers use bundled guidance, dashboard data and a local calculator, never presented as a language-model answer.'}
           </p>
         </div>
-      )}
+      ) : null}
+
+      <BrowserModelNotice compact />
 
       {historyOpen && (
         <div className="absolute inset-x-0 top-[104px] z-20 max-h-[55%] overflow-y-auto border-b border-white/[0.08] bg-[#091423]/98 p-2 shadow-2xl backdrop-blur-xl">
@@ -279,7 +311,7 @@ export function ChatPanel() {
                 </div>
               </div>
               <p className="mt-2.5 text-[10.5px] leading-relaxed text-atlas-muted">
-                Ask about science, maths, history, programming or everyday questions — or about the selected location&apos;s weather, hazard indices and preparedness guidance. ATLAS uses a configured model when available, otherwise a clearly labelled offline knowledge mode.
+                Ask about science, maths, history, programming or everyday questions — or about the selected location&apos;s weather, hazard indices and preparedness guidance. ATLAS uses a configured backend model when available, otherwise a browser WebGPU model if supported, or a clearly labelled offline knowledge mode.
               </p>
               <div className="mt-2 flex items-center gap-1.5">
                 <DataTag kind={dataMode} />
@@ -324,8 +356,11 @@ export function ChatPanel() {
                       <Markdown text={m.content} compact streaming={Boolean(m.streaming)} />
                     </div>
                     <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      <span className={cn('text-[8px] uppercase tracking-[0.08em]', m.isGenerative ? 'text-atlas-green' : 'text-atlas-violet')}>
-                        {m.isGenerative ? 'LLM · grounded' : m.usedFallback ? 'Local fallback' : 'Offline knowledge'}
+                      <span
+                        className={cn('text-[8px] uppercase tracking-[0.08em]', m.isGenerative ? 'text-atlas-green' : 'text-atlas-violet')}
+                        title={`Provider: ${m.provider || (m.isGenerative ? 'backend model' : 'none')} · Model: ${m.model || 'none'}`}
+                      >
+                        {m.engineLabel || (m.isGenerative ? 'LLM · grounded' : m.usedFallback ? 'Local fallback' : 'Offline knowledge')}
                       </span>
                       {m.stopped && <span className="text-[8px] text-atlas-amber/80">· stopped</span>}
                       <span className="text-[8px] text-atlas-faint">·</span>
@@ -355,6 +390,9 @@ export function ChatPanel() {
                           <span key={`${tool}-${index}`} className="rounded bg-white/[0.03] px-1 py-0.5">{tool}</span>
                         ))}
                       </div>
+                    )}
+                    {m.notice && (
+                      <p className="mt-1 text-[7.5px] leading-relaxed text-atlas-amber/80">{m.notice}</p>
                     )}
                   </div>
                 </div>
@@ -411,7 +449,19 @@ export function ChatPanel() {
               <button onClick={() => setLanguage(hindi ? 'en' : 'hi')} className="rounded px-1 py-0.5 text-[8.5px] font-medium text-atlas-faint hover:bg-white/5 hover:text-atlas-cyan">
                 {hindi ? 'हिंदी → EN' : 'EN → हिंदी'}
               </button>
-              <span className="text-[8px] text-atlas-faint">· {engineStatus?.isGenerative ? (engineStatus?.tools ? 'model + tools' : 'model') : 'offline knowledge'}</span>
+              <span className="text-[8px] text-atlas-faint">
+                ·{' '}
+                {assistantStatus.state === 'backend-model-ready'
+                  ? engineStatus?.tools
+                    ? 'backend model + tools'
+                    : 'backend model'
+                  : assistantStatus.mode === 'browser' &&
+                      ['model-ready', 'generating', 'model-idle', 'model-downloading'].includes(assistantStatus.state)
+                    ? 'browser model'
+                    : assistantStatus.state === 'offline-knowledge'
+                      ? 'offline knowledge'
+                      : 'model unavailable'}
+              </span>
             </div>
             {pending ? (
               <button

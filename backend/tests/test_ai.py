@@ -88,6 +88,72 @@ class AssistantApiTests(unittest.TestCase):
         response = self.client.post("/api/ai/chat/stream", json={"message": "Hello"})
         self.assertEqual(response.status_code, 401)
 
+    # -- browser model retrieval-only endpoint ----------------------------
+
+    def test_retrieval_requires_authentication(self):
+        response = self.client.post("/api/ai/knowledge/retrieve", json={"query": "flood"})
+        self.assertEqual(response.status_code, 401)
+
+    def test_retrieval_returns_relevant_public_chunks_with_sources(self):
+        response = self.client.post(
+            "/api/ai/knowledge/retrieve",
+            headers={"Authorization": f"Bearer {self.user_token}"},
+            json={"query": "What should I do during a flood?", "k": 3},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertLessEqual(len(body["passages"]), 3)
+        self.assertGreaterEqual(len(body["passages"]), 1)
+        self.assertTrue(all(item["kind"] in {"knowledge", "history", "alert"} for item in body["passages"]))
+        self.assertGreaterEqual(len(body["sources"]), 1)
+        self.assertTrue(
+            any("flood" in (source.get("title") or "").lower() for source in body["sources"]),
+            body["sources"],
+        )
+        # Attribution fields must survive so the browser can cite the source.
+        self.assertTrue(all("source" in item and "title" in item for item in body["passages"]))
+
+    def test_retrieval_query_and_result_count_are_bounded(self):
+        headers = {"Authorization": f"Bearer {self.user_token}"}
+        too_long = self.client.post(
+            "/api/ai/knowledge/retrieve", headers=headers, json={"query": "x" * 2001}
+        )
+        self.assertEqual(too_long.status_code, 422)
+        too_many = self.client.post(
+            "/api/ai/knowledge/retrieve", headers=headers, json={"query": "flood", "k": 50}
+        )
+        self.assertEqual(too_many.status_code, 422)
+        too_few = self.client.post(
+            "/api/ai/knowledge/retrieve", headers=headers, json={"query": "flood", "k": 0}
+        )
+        self.assertEqual(too_few.status_code, 422)
+
+    def test_retrieval_returns_no_matches_for_unrelated_private_terms(self):
+        headers = {"Authorization": f"Bearer {self.volunteer_token}"}
+        response = self.client.post(
+            "/api/ai/knowledge/retrieve",
+            headers=headers,
+            json={"query": "patient medical record phone number zzzqqq", "k": 4},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(all(item["kind"] in {"knowledge", "history", "alert"} for item in body["passages"]))
+        serialized = json.dumps(body).lower()
+        for forbidden in ("authorization", "password", "token", "medical record of"):
+            self.assertNotIn(forbidden, serialized)
+
+    def test_browser_prompt_exposes_policies_without_credentials(self):
+        response = self.client.get("/api/ai/prompt")
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        prompt = body["systemPrompt"]
+        self.assertIn("You are ATLAS", prompt)
+        self.assertIn("Privacy rules", prompt)
+        self.assertIn("Browser deployment rules", prompt)
+        self.assertEqual(sorted(body["retrievalKinds"]), ["alert", "history", "knowledge"])
+        for secret in ("LLM_API_KEY", "ATLAS_LLM_API_KEY", "sk-", "Bearer "):
+            self.assertNotIn(secret, prompt)
+
     def test_status_is_public_and_discloses_offline_mode(self):
         response = self.client.get("/api/ai/status")
         self.assertEqual(response.status_code, 200)

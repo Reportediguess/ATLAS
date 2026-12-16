@@ -22,9 +22,15 @@ from pydantic import BaseModel, Field
 
 from ..config import AI_MAX_CONTEXT_CHARS, AI_MAX_HISTORY_MESSAGES, AI_MAX_MESSAGE_CHARS
 from ..deps import current_user
-from ..services.ai_service import ProviderError, chat_reply, live_engine_status, stream_chat
+from ..services.ai_service import (
+    ProviderError,
+    browser_system_prompt,
+    chat_reply,
+    live_engine_status,
+    stream_chat,
+)
 from ..services.ai_usage import check_rate_limit, record_usage, usage_snapshot
-from ..services.rag_service import knowledge_stats
+from ..services.rag_service import knowledge_stats, retrieve, sources as rag_sources
 
 router = APIRouter(prefix="/ai", tags=["assistant"])
 
@@ -173,6 +179,56 @@ async def assistant_status():
                 )
             )
         ),
+        "isDemo": True,
+    }
+
+
+class KnowledgeQuery(BaseModel):
+    """Bounded query for the retrieval-only endpoint used by browser models."""
+
+    query: str = Field(min_length=2, max_length=2000)
+    k: int = Field(default=4, ge=1, le=8)
+    language: str = Field(default="en", max_length=10)
+
+
+@router.post("/knowledge/retrieve")
+async def knowledge_retrieve(payload: KnowledgeQuery, user: dict = Depends(current_user)):
+    """Return only relevant public knowledge, history and sample-bulletin chunks.
+
+    This endpoint is deliberately retrieval-only. It never calls a language
+    model, never accepts arbitrary SQL, and restricts the index to the public
+    ``knowledge``, ``history`` and ``alert`` collections. Private SOS, medical,
+    contact, user and volunteer records are not part of the RAG index and cannot
+    be reached through this route.
+    """
+    query = payload.query.strip()
+    passages = retrieve(
+        query,
+        k=payload.k,
+        kinds={"knowledge", "history", "alert"},
+    )
+    return {
+        "query": query[:500],
+        "passages": passages,
+        "sources": rag_sources(passages),
+        "knowledge": knowledge_stats(),
+        "retrieval": "local-tfidf-plus-hashing-embedding",
+        "isDemo": True,
+    }
+
+
+@router.get("/prompt")
+async def browser_prompt():
+    """Public ATLAS instructions for a browser-hosted model.
+
+    Contains no credentials, endpoints or private data. It mirrors the policies
+    the backend applies to its own provider so browser generation keeps the
+    same personality, privacy and honesty rules.
+    """
+    return {
+        "systemPrompt": browser_system_prompt(),
+        "retrievalKinds": ["knowledge", "history", "alert"],
+        "maxRetrievedPassages": 8,
         "isDemo": True,
     }
 

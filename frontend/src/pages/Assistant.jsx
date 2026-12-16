@@ -31,12 +31,14 @@ import { SegmentedField } from '../components/ui/Form'
 import { InfoNote } from '../components/ui/EmptyState'
 import { AtlasMark } from '../components/ui/AtlasLogo'
 import { Markdown } from '../components/ai/Markdown'
+import { BrowserModelNotice } from '../components/ai/BrowserModelNotice'
 import { useChat } from '../context/ChatContext'
 import { useData } from '../context/DataContext'
 import { useLocation } from '../context/LocationContext'
 import { useSettings } from '../context/SettingsContext'
 import { useToast } from '../context/ToastContext'
 import { cn, copyText, relativeTime } from '../lib/utils'
+import { resolveAssistantStatus } from '../lib/assistantStatus'
 
 const PROMPTS_EN = [
   'Why is flood risk elevated here?',
@@ -84,7 +86,10 @@ function Message({ message, onSuggestion, onCopy, onRegenerate, copiedId, isLast
         </div>
         {!isUser && (
           <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            <span className="flex items-center gap-1 text-[8px] text-atlas-faint">
+            <span
+              className="flex items-center gap-1 text-[8px] text-atlas-faint"
+              title={`Provider: ${message.provider || (message.isGenerative ? 'backend model' : 'none')} · Model: ${message.model || 'none'}`}
+            >
               <Bot size={9} /> {message.engineLabel || (message.isGenerative ? 'Generative model' : 'Offline knowledge mode')}
             </span>
             {message.usedFallback && <Badge tone="amber">Fallback</Badge>}
@@ -129,6 +134,9 @@ function Message({ message, onSuggestion, onCopy, onRegenerate, copiedId, isLast
             ))}
           </div>
         )}
+        {!isUser && message.notice && (
+          <p className="mt-1 max-w-md text-[8px] leading-relaxed text-atlas-amber/80">{message.notice}</p>
+        )}
         {!isUser && message.suggestions?.length > 0 && (
           <div className="mt-1.5 flex flex-wrap gap-1">
             {message.suggestions.slice(0, 4).map((s) => (
@@ -166,6 +174,7 @@ export default function Assistant() {
     retry,
     error,
     engineStatus,
+    browserModel,
     online,
     startNew,
     conversations,
@@ -173,10 +182,9 @@ export default function Assistant() {
     selectConversation,
     deleteConversation,
     clearAll,
-    lastEngine,
     buildContext,
   } = useChat()
-  const { weather, risks, alerts, topRisk, dataMode, connection } = useData()
+  const { weather, risks, alerts, topRisk, weatherStatus, connection } = useData()
   const { location } = useLocation()
   const { isHindi, setLanguage } = useSettings()
   const { push } = useToast()
@@ -224,9 +232,32 @@ export default function Assistant() {
     }
   }
 
-  const engine = lastEngine || null
   const activeConversation = conversations.find((c) => c.id === activeId) || null
   const lastAssistantId = [...messages].reverse().find((m) => m.role === 'assistant')?.id
+  const assistantStatus = resolveAssistantStatus({ connection, engineStatus, browserModel })
+  const engineTag = assistantStatus.label
+  const showBackendBanner =
+    !online ||
+    connection === 'offline' ||
+    connection === 'reconnecting' ||
+    engineStatus?.backendReachable === false ||
+    engineStatus?.statusUnavailable ||
+    (assistantStatus.mode === 'backend' && assistantStatus.state === 'model-unavailable') ||
+    assistantStatus.state === 'offline-knowledge'
+  const engineSummary =
+    assistantStatus.state === 'backend-model-ready'
+      ? `Backend model · ${engineStatus?.model || 'configured'}`
+      : assistantStatus.state === 'model-ready' || assistantStatus.state === 'generating'
+        ? `Browser · Qwen2.5-1.5B-Instruct${browserModel?.precision ? ` (${browserModel.precision})` : ''}`
+        : assistantStatus.state === 'model-downloading'
+          ? `Browser model downloading ${Math.round((assistantStatus.progress || 0) * 100)}%`
+          : assistantStatus.state === 'model-idle'
+            ? 'Browser model not loaded'
+            : assistantStatus.state === 'webgpu-checking'
+              ? 'Checking WebGPU support'
+              : assistantStatus.state === 'offline-knowledge'
+                ? 'Offline knowledge'
+                : 'Model unavailable'
 
   const contextItems = useMemo(
     () => [
@@ -234,14 +265,10 @@ export default function Assistant() {
       { label: 'Weather', value: weather?.current ? `${weather.current.tempC} °C · ${weather.current.rainfallMm} mm · ${weather.current.condition}` : 'Loading…', icon: Sparkles },
       { label: 'Top index', value: topRisk ? `${topRisk.hazardLabel} ${topRisk.index}/100` : 'Computing…', icon: ShieldAlert },
       { label: 'Bulletins', value: `${alerts.length} sample`, icon: TriangleAlert },
-      {
-        label: 'Engine',
-        value: engineStatus?.isGenerative ? `Model · ${engineStatus.model || 'configured'}` : online ? 'Offline knowledge' : 'Offline · no network',
-        icon: Bot,
-      },
+      { label: 'Engine', value: engineSummary, icon: Bot },
       { label: 'Knowledge', value: `${engineStatus?.knowledge?.chunks || 0} chunks · ${engineStatus?.toolCount || 0} tools`, icon: Database },
     ],
-    [location, weather, topRisk, alerts.length, engineStatus, online],
+    [location, weather, topRisk, alerts.length, engineStatus, engineSummary],
   )
 
   return (
@@ -252,8 +279,8 @@ export default function Assistant() {
         description="A context-grounded demonstration assistant. It explains the data on screen and offline safety guidance; it does not predict earthquakes, issue official warnings or contact responders."
         tags={
           <>
-            <Badge tone={engine?.isGenerative ? 'violet' : 'cyan'} dot>
-              {engine?.engineLabel || engineStatus?.engineLabel || 'Offline knowledge mode'}
+            <Badge tone={assistantStatus.tone === 'green' ? 'violet' : assistantStatus.tone === 'violet' ? 'cyan' : assistantStatus.tone === 'muted' ? 'muted' : 'amber'} dot>
+              {engineTag}
             </Badge>
             <DataTag kind="demo" />
             <Badge tone="amber">Not official advice</Badge>
@@ -293,20 +320,26 @@ export default function Assistant() {
             dense
           />
 
-          {(!online || engineStatus?.offlineMode || engineStatus?.reachable === false) && (
+                    {showBackendBanner && (
             <div className="flex items-start gap-2 border-b border-atlas-amber/15 bg-atlas-amber/[0.06] px-3 py-2">
               <WifiOff size={12} className="mt-0.5 shrink-0 text-atlas-amber" />
               <p className="text-[9px] leading-relaxed text-atlas-amber/90">
                 {!online
-                  ? 'You are offline. ATLAS cannot reach the model until this device reconnects.'
-                  : engineStatus?.reachable === false && engineStatus?.providerConfigured
-                    ? `The configured model (${engineStatus?.model || 'model'}) is not reachable right now. ATLAS will report the connection error instead of generating a prewritten answer.`
-                    : engineStatus?.reachable === false
-                      ? 'The assistant backend is unreachable. No answer can be generated until it reconnects.'
-                      : 'Offline knowledge mode: no generative model is configured on the backend. Answers come from bundled guidance, the dashboard context and a local calculator - never presented as a language-model answer.'}
+                  ? 'You are offline. ATLAS keeps bundled guidance, the last dashboard data and any browser model already downloaded on this device; knowledge retrieval needs the backend.'
+                  : connection === 'offline' || connection === 'reconnecting'
+                    ? 'The ATLAS backend is unreachable. A browser model already downloaded on this device can still answer locally; retrieval and backend models need /api/health.'
+                    : engineStatus?.backendReachable === false
+                      ? 'The assistant backend is unreachable. A browser model already downloaded on this device can still answer locally; retrieval needs the backend.'
+                      : engineStatus?.statusUnavailable
+                        ? 'The backend is online, but the AI status endpoint did not respond. No model is confirmed; ATLAS will report any real generation error instead of inventing a reply.'
+                        : assistantStatus.mode === 'backend' && assistantStatus.state === 'model-unavailable'
+                          ? `The configured model${engineStatus?.model ? ` (${engineStatus.model})` : ''} is not reachable right now. ATLAS will report the connection error instead of generating a prewritten answer.`
+                          : 'Offline knowledge mode - no generative model is configured on the backend. Answers use bundled guidance, dashboard data and a local calculator, never presented as a language-model answer.'}
               </p>
             </div>
           )}
+
+          <BrowserModelNotice />
 
           {error && (
             <div className="flex items-start gap-2 border-b border-atlas-red/20 bg-atlas-red/[0.06] px-3 py-2">
@@ -369,7 +402,7 @@ export default function Assistant() {
                     <span className="h-1 w-1 animate-bounce rounded-full bg-atlas-cyan [animation-delay:240ms]" />
                   </span>
                   <span className="text-[10px] text-atlas-muted">
-                    {engineStatus?.isGenerative
+                    {assistantStatus.state === 'backend-model-ready' || assistantStatus.state === 'model-ready' || assistantStatus.state === 'generating'
                       ? engineStatus?.tools ? 'Consulting the model and ATLAS tools…' : 'Consulting the model with dashboard context…'
                       : 'Searching bundled guidance and dashboard context…'}
                   </span>
@@ -448,8 +481,8 @@ export default function Assistant() {
             <div className="space-y-2 p-3 text-[9.5px] leading-relaxed text-atlas-muted">
               <p>
                 <span className="font-semibold text-slate-200">Current engine:</span>{' '}
-                {engineStatus?.engineLabel || 'Checking…'}
-                {engineStatus?.model ? ` · ${engineStatus.model}` : ''}
+                {engineTag}
+                {assistantStatus.state === 'backend-model-ready' || assistantStatus.state === 'model-ready' || assistantStatus.state === 'generating' && engineStatus?.model ? ` · ${engineStatus.model}` : ''}
               </p>
               <p>
                 <span className="font-semibold text-slate-200">Online:</span> a backend-configured model answers, using retrieval, the current dashboard context and, when enabled, read-only ATLAS tools. The key never reaches this browser.
@@ -522,8 +555,14 @@ export default function Assistant() {
           <Languages size={10} /> Assistant language: {isHindi ? 'हिन्दी' : 'English'} · interface translation is partial
         </p>
         <p className="flex items-center gap-1.5 text-[9px] text-atlas-faint">
-          <Bot size={9} /> Engine: {engineStatus?.engineLabel || 'checking'} ·{' '}
-          {dataMode === 'live' && connection === 'online' ? 'live weather provider' : 'demonstration weather'}
+          <Bot size={9} /> Engine: {engineTag} ·{' '}
+          {weatherStatus === 'live'
+            ? 'live weather provider'
+            : weatherStatus === 'demo'
+              ? 'demonstration weather'
+              : weatherStatus === 'checking'
+                ? 'weather checking'
+                : 'weather provider unavailable'}
         </p>
       </div>
 

@@ -42,6 +42,7 @@ import { HazardIcon } from '../components/ui/HazardIcon'
 import { useData } from '../context/DataContext'
 import { useLocation } from '../context/LocationContext'
 import { useChat } from '../context/ChatContext'
+import { resolveAssistantStatus } from '../lib/assistantStatus'
 import { useAuth } from '../context/AuthContext'
 import { generateWeather } from '../data/weather'
 import { computeHazardRisk } from '../lib/risk'
@@ -77,7 +78,7 @@ function Loading() {
 }
 
 export default function Dashboard() {
-  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection, error } = useData()
+  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection, weatherStatus, aiProvider, error } = useData()
   const { location, setLocation } = useLocation()
   const { openPanel } = useChat()
   const { user } = useAuth()
@@ -155,8 +156,37 @@ export default function Dashboard() {
         tags={
           <>
             <DataTag kind={dataMode} />
-            <Badge tone={connection === 'offline' ? 'red' : dataMode === 'live' ? 'green' : 'amber'} dot>
-              {connection === 'offline' ? 'Backend offline' : dataMode === 'live' ? 'Live provider' : 'Synthetic demo'}
+            <Badge
+              tone={
+                connection === 'offline' ? 'red' : connection === 'reconnecting' ? 'amber' : connection === 'online' ? 'green' : 'muted'
+              }
+              dot
+            >
+              {connection === 'online'
+                ? 'Backend online'
+                : connection === 'reconnecting'
+                  ? 'Backend reconnecting'
+                  : connection === 'checking'
+                    ? 'Checking backend'
+                    : 'Backend offline'}
+            </Badge>
+            <Badge
+              tone={weatherStatus === 'live' ? 'green' : weatherStatus === 'demo' ? 'amber' : weatherStatus === 'checking' ? 'muted' : 'red'}
+              dot
+            >
+              {weatherStatus === 'live'
+                ? 'Live provider'
+                : weatherStatus === 'demo'
+                  ? 'Synthetic demo'
+                  : weatherStatus === 'checking'
+                    ? 'Weather checking'
+                    : 'Weather unavailable'}
+            </Badge>
+            <Badge
+              tone={aiTone}
+              dot
+            >
+              {aiLabel}
             </Badge>
           </>
         }

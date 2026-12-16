@@ -1,0 +1,33 @@
+# Render Blueprint for the ATLAS AI public demonstration.
+#
+# One web service builds the Vite frontend and runs FastAPI, which serves both
+# the API under /api and the built SPA at /. Keeping them same-origin is what
+# makes the default API base (/api) correct.
+#
+# If you instead deploy the frontend as a separate Render Static Site, set
+# VITE_API_URL to the backend's public origin AT BUILD TIME. Otherwise /api
+# resolves to the static host and every request fails:
+#
+#   VITE_API_URL=https://<backend-service>.onrender.com/api
+#
+services:
+  - type: web
+    name: atlas-ai
+    runtime: python
+    plan: free
+    buildCommand: cd frontend && npm ci && npm run build && cd ../backend && pip install -r requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.8"
+      - key: ATLAS_SECRET_KEY
+        generateValue: true
+      - key: ATLAS_DEMO_PASSWORD
+        generateValue: true
+      - key: ATLAS_DB_PATH
+        value: /tmp/atlas.db
+      - key: ATLAS_LIVE_WEATHER
+        value: "false"
+      # No LLM credentials: the assistant reports offline knowledge mode.
+      # Add ATLAS_LLM_API_KEY / ATLAS_LLM_MODEL for a generative model.

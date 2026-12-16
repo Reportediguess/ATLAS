@@ -2,6 +2,28 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { api } from '../lib/api'
 import { safeJsonParse } from '../lib/utils'
 import { useAuth } from './AuthContext'
+import { useBrowserModel } from '../lib/useBrowserModel'
+import {
+  BROWSER_MODEL_LABEL,
+  BROWSER_MODEL_PROVIDER,
+  generateBrowserReply,
+  getBrowserModelSnapshot,
+  loadBrowserModel,
+} from '../lib/webllm'
+import { browserSuggestions, buildBrowserMessages, resolveSystemPrompt } from '../lib/webllmPrompt'
+import {
+  backendProviderConfigured,
+  browserModelEligible,
+} from '../lib/assistantStatus'
+
+const ASSISTANT_DISCLAIMER =
+  'ATLAS assistant answers are generated for a demonstration interface and may be incomplete or wrong. ' +
+  'They are not official warnings or emergency advice. Follow IMD, NDMA, CWC and district authorities; ' +
+  'call 112 in immediate danger.'
+
+function browserResponseLabel(precision) {
+  return `Browser model (${BROWSER_MODEL_LABEL}${precision ? ` · ${precision}` : ''} · WebGPU browser)`
+}
 
 const ChatContext = createContext(null)
 const STORAGE_KEY = 'atlas.chat.v3'
@@ -118,6 +140,7 @@ function summarizeWeather(weather) {
 
 export function ChatProvider({ children }) {
   const { token } = useAuth()
+  const browserModel = useBrowserModel()
   const [state, setState] = useState(loadState)
   const [panelOpen, setPanelOpen] = useState(() => (typeof window !== 'undefined' ? window.innerWidth >= 1280 : true))
   const [pending, setPending] = useState(false)
@@ -155,20 +178,49 @@ export function ChatProvider({ children }) {
   const refreshStatus = useCallback(async () => {
     try {
       const status = await api.aiStatus()
-      setEngineStatus({ ...status, reachable: status.reachable !== false, backendReachable: true })
+      setEngineStatus({
+        ...status,
+        reachable: status.reachable !== false,
+        backendReachable: true,
+        statusUnavailable: false,
+      })
       return status
     } catch {
+      // The AI status endpoint can fail while the backend itself is healthy.
+      // Probe /api/health so the chat UI never calls a reachable backend
+      // "unreachable" just because no model is configured or /api/ai/status is
+      // missing on this deployment.
+      let backendReachable = false
+      try {
+        const health = await api.health()
+        backendReachable = String(health?.status || '').toLowerCase() === 'ok'
+      } catch {
+        backendReachable = false
+      }
       setEngineStatus((previous) =>
-        previous || {
-          engine: 'offline-knowledge',
-          engineLabel: 'Offline knowledge mode (backend unreachable)',
-          isGenerative: false,
-          providerConfigured: false,
-          offlineMode: true,
-          reachable: false,
-          streaming: false,
-          tools: false,
-        },
+        previous
+          ? {
+              ...previous,
+              isGenerative: false,
+              reachable: null,
+              backendReachable,
+              statusUnavailable: true,
+              engineLabel: previous.providerConfigured ? 'Model status unavailable' : 'Offline knowledge mode',
+            }
+          : {
+              engine: 'offline-knowledge',
+              engineLabel: backendReachable
+                ? 'Offline knowledge mode (AI status unavailable)'
+                : 'Offline knowledge mode (backend unreachable)',
+              isGenerative: false,
+              providerConfigured: false,
+              offlineMode: true,
+              reachable: null,
+              backendReachable,
+              statusUnavailable: true,
+              streaming: false,
+              tools: false,
+            },
       )
       return null
     }
@@ -281,6 +333,8 @@ export function ChatProvider({ children }) {
         sources: data.sources || [],
         toolsUsed: data.toolsUsed || [],
         notice: data.notice || null,
+        provider: data.provider || null,
+        model: data.model || null,
         offline: data.offline ?? !data.isGenerative,
         streaming: false,
         error: null,
@@ -290,6 +344,7 @@ export function ChatProvider({ children }) {
         engine,
         engineLabel: assistantMessage.engineLabel,
         isGenerative: assistantMessage.isGenerative,
+        provider: assistantMessage.provider,
         model: data.model,
       })
     },
@@ -362,11 +417,6 @@ export function ChatProvider({ children }) {
 
       const controller = new AbortController()
       abortRef.current = controller
-      let accumulated = ''
-      let meta = {}
-      let donePayload = null
-      let streamError = null
-      const tools = []
 
       const payload = {
         message: text,
@@ -376,106 +426,242 @@ export function ChatProvider({ children }) {
         conversationId,
       }
 
-      try {
-        await api.chatStream(payload, {
-          token,
-          signal: controller.signal,
-          onEvent: (type, data) => {
-            if (type === 'meta') {
-              meta = { ...meta, ...data }
-              patchAssistant(conversationId, assistantId, {
-                engine: data.engine,
-                engineLabel: data.engineLabel,
-                isGenerative: Boolean(data.isGenerative),
-                sources: data.sources || [],
-                notice: data.notice || null,
-                offline: data.offline ?? !data.isGenerative,
-              })
-            } else if (type === 'delta') {
-              accumulated += data.text || ''
-              streamBufferRef.current = accumulated
-              patchAssistant(conversationId, assistantId, { content: accumulated, streaming: true })
-            } else if (type === 'tool') {
-              if (data.status === 'done' && data.summary) {
-                tools.push(data.summary)
-                patchAssistant(conversationId, assistantId, { toolsUsed: [...tools] })
-              }
-            } else if (type === 'error') {
-              streamError = data.message || 'The assistant stream stopped.'
-              setError({ message: streamError, canRetry: true })
-            } else if (type === 'done') {
-              donePayload = data
-              if (!accumulated && data.reply) {
-                accumulated = data.reply
-                streamBufferRef.current = accumulated
-              }
-            }
-          },
-        })
-      } catch (err) {
-        if (controller.signal.aborted || err?.name === 'AbortError') {
-          finishPending()
-          return
+      /** Stream from the ATLAS backend (configured provider or offline knowledge). */
+      const runBackend = async ({ browserFailureNotice = null } = {}) => {
+        let accumulated = ''
+        let meta = {}
+        let donePayload = null
+        let streamError = null
+        const tools = []
+
+        const withBrowserNotice = (data) => {
+          if (!browserFailureNotice) return data
+          const existing = data.notice ? ` ${data.notice}` : ''
+          return {
+            ...data,
+            notice: `Browser model unavailable: ${browserFailureNotice}${existing}`,
+          }
         }
-        // Streaming failed. Try the non-streaming endpoint once, but never
-        // replace a configured model with a canned local answer.
+
         try {
-          const data = await api.chat(payload, token)
-          donePayload = data
-          accumulated = data.reply || accumulated
-        } catch (fallbackError) {
-          if (controller.signal.aborted) {
-            finishPending()
+          await api.chatStream(payload, {
+            token,
+            signal: controller.signal,
+            onEvent: (type, data) => {
+              if (type === 'meta') {
+                meta = { ...meta, ...data }
+                patchAssistant(conversationId, assistantId, {
+                  engine: data.engine,
+                  engineLabel: data.engineLabel,
+                  isGenerative: Boolean(data.isGenerative),
+                  provider: data.provider || null,
+                  model: data.model || null,
+                  sources: data.sources || [],
+                  notice: browserFailureNotice || data.notice || null,
+                  offline: data.offline ?? !data.isGenerative,
+                })
+              } else if (type === 'delta') {
+                accumulated += data.text || ''
+                streamBufferRef.current = accumulated
+                patchAssistant(conversationId, assistantId, { content: accumulated, streaming: true })
+              } else if (type === 'tool') {
+                if (data.status === 'done' && data.summary) {
+                  tools.push(data.summary)
+                  patchAssistant(conversationId, assistantId, { toolsUsed: [...tools] })
+                }
+              } else if (type === 'error') {
+                streamError = data.message || 'The assistant stream stopped.'
+                setError({ message: streamError, canRetry: true })
+              } else if (type === 'done') {
+                donePayload = data
+                if (!accumulated && data.reply) {
+                  accumulated = data.reply
+                  streamBufferRef.current = accumulated
+                }
+              }
+            },
+          })
+        } catch (err) {
+          if (controller.signal.aborted || err?.name === 'AbortError') return
+          // Streaming failed. Try the non-streaming endpoint once, but never
+          // replace a configured model with a canned local answer.
+          try {
+            const data = await api.chat(payload, token)
+            donePayload = data
+            accumulated = data.reply || accumulated
+          } catch (fallbackError) {
+            if (controller.signal.aborted) return
+            const message =
+              fallbackError?.message ||
+              'The assistant backend could not reach the configured model. No fallback answer was generated.'
+            patchAssistant(conversationId, assistantId, {
+              content: message,
+              streaming: false,
+              error: true,
+              usedFallback: false,
+              engine: 'unavailable',
+              engineLabel: 'No model answer generated',
+              isGenerative: false,
+              notice: browserFailureNotice || undefined,
+            })
+            setError({ message, canRetry: true })
             return
           }
-          const message =
-            fallbackError?.message ||
-            'The assistant backend could not reach the configured model. No fallback answer was generated.'
+        }
+
+        if (controller.signal.aborted) return
+
+        if (streamError) {
+          // Keep any tokens the model actually produced; never fabricate a reply.
           patchAssistant(conversationId, assistantId, {
-            content: message,
+            content: accumulated || streamError,
+            streaming: false,
+            error: !accumulated,
+            notice: [browserFailureNotice, accumulated ? streamError : null].filter(Boolean).join(' ') || undefined,
+          })
+          return
+        }
+
+        if (donePayload) {
+          finalise(conversationId, assistantId, withBrowserNotice(donePayload))
+        } else if (accumulated) {
+          finalise(conversationId, assistantId, withBrowserNotice({ ...meta, reply: accumulated }))
+        } else {
+          // The stream closed without a usable answer. Be honest rather than blank.
+          setError({ message: 'The assistant did not return an answer. Please retry.', canRetry: true })
+          patchAssistant(conversationId, assistantId, {
+            content: 'The assistant did not return an answer. Please retry.',
             streaming: false,
             error: true,
-            usedFallback: false,
+            notice: browserFailureNotice || undefined,
           })
-          setError({ message, canRetry: true })
-          finishPending()
-          return
         }
       }
 
-      if (controller.signal.aborted) {
-        finishPending()
-        return
+      /** Run the in-browser WebLLM model with retrieval from the backend. */
+      const runBrowser = async () => {
+        let retrieval = { sources: [], passages: [] }
+        let retrievalError = null
+        try {
+          const result = await api.aiRetrieve(text, 4, token)
+          retrieval = {
+            sources: Array.isArray(result?.sources) ? result.sources : [],
+            passages: Array.isArray(result?.passages) ? result.passages : [],
+          }
+        } catch (err) {
+          if (controller.signal.aborted) throw new DOMException('Generation stopped.', 'AbortError')
+          retrievalError = err?.message || 'Knowledge retrieval failed.'
+        }
+        if (controller.signal.aborted) throw new DOMException('Generation stopped.', 'AbortError')
+
+        const systemPrompt = await resolveSystemPrompt()
+        if (controller.signal.aborted) throw new DOMException('Generation stopped.', 'AbortError')
+
+        const { messages } = buildBrowserMessages({
+          systemPrompt,
+          context,
+          passages: retrieval.passages,
+          history,
+          message: text,
+          language: effectiveLanguage,
+        })
+
+        const snapshot = getBrowserModelSnapshot()
+        const retrievalNotice = retrievalError
+          ? `Knowledge retrieval was unavailable (${retrievalError}); the browser model answered without retrieved references.`
+          : null
+        patchAssistant(conversationId, assistantId, {
+          engine: 'webllm',
+          engineLabel: browserResponseLabel(snapshot.precision),
+          isGenerative: true,
+          provider: BROWSER_MODEL_PROVIDER,
+          model: snapshot.modelId || BROWSER_MODEL_LABEL,
+          sources: retrieval.sources,
+          notice: retrievalNotice,
+          offline: false,
+        })
+
+        let latestSnapshot = snapshot
+        const result = await generateBrowserReply({
+          messages,
+          signal: controller.signal,
+          onDelta: (_delta, full) => {
+            streamBufferRef.current = full
+            patchAssistant(conversationId, assistantId, { content: full, streaming: true })
+          },
+        })
+        latestSnapshot = getBrowserModelSnapshot()
+        if (controller.signal.aborted) throw new DOMException('Generation stopped.', 'AbortError')
+
+        finalise(conversationId, assistantId, {
+          reply: result.text,
+          engine: 'webllm',
+          engineLabel: browserResponseLabel(result.precision || latestSnapshot.precision),
+          isGenerative: true,
+          provider: BROWSER_MODEL_PROVIDER,
+          model: result.modelId || latestSnapshot.modelId || BROWSER_MODEL_LABEL,
+          suggestions: browserSuggestions(effectiveLanguage),
+          disclaimer: ASSISTANT_DISCLAIMER,
+          usedFallback: false,
+          language: effectiveLanguage,
+          sources: retrieval.sources,
+          toolsUsed: [],
+          notice: retrievalNotice,
+          offline: false,
+        })
       }
 
-      if (streamError) {
-        // Keep any tokens the model actually produced; never fabricate a reply.
-        patchAssistant(conversationId, assistantId, {
-          content: accumulated || streamError,
-          streaming: false,
-          error: !accumulated,
-          notice: accumulated ? streamError : undefined,
-        })
-        finishPending()
-        return
-      }
+      try {
+        let status = engineStatus
+        if (!status) {
+          try {
+            status = await refreshStatus()
+          } catch {
+            status = null
+          }
+        }
+        if (controller.signal.aborted) return
 
-      if (donePayload) {
-        finalise(conversationId, assistantId, donePayload)
-      } else if (accumulated) {
-        finalise(conversationId, assistantId, { ...meta, reply: accumulated })
-      } else {
-        // The stream closed without a usable answer. Be honest rather than blank.
-        setError({ message: 'The assistant did not return an answer. Please retry.', canRetry: true })
-        patchAssistant(conversationId, assistantId, {
-          content: 'The assistant did not return an answer. Please retry.',
-          streaming: false,
-          error: true,
-        })
+        const providerConfigured = backendProviderConfigured(status)
+        const browserSnapshot = getBrowserModelSnapshot()
+        const canAttemptBrowser = browserSnapshot.supported !== false && browserSnapshot.status !== 'unsupported'
+        const route =
+          !providerConfigured && browserModelEligible(status) && canAttemptBrowser ? 'browser' : 'backend'
+
+        if (route === 'browser') {
+          try {
+            await runBrowser()
+          } catch (err) {
+            if (controller.signal.aborted || err?.name === 'AbortError') return
+            const browserFailure = err?.message || 'The browser model could not generate an answer.'
+            const partial = streamBufferRef.current
+            if (partial.trim()) {
+              // Keep real tokens the browser model produced; never overwrite
+              // them with an offline answer.
+              patchAssistant(conversationId, assistantId, {
+                content: partial,
+                streaming: false,
+                error: true,
+                notice: browserFailure,
+              })
+              setError({ message: browserFailure, canRetry: true })
+              return
+            }
+            // No tokens were produced: show the real failure and retain the
+            // clearly-labelled offline knowledge mode.
+            setError({ message: browserFailure, canRetry: true })
+            streamBufferRef.current = ''
+            await runBackend({ browserFailureNotice: browserFailure })
+          }
+          return
+        }
+
+        await runBackend()
+      } finally {
+        finishPending()
       }
-      finishPending()
     },
-    [state.activeId, state.conversations, token, engineStatus, patchAssistant, finalise, finishPending],
+    [state.activeId, state.conversations, token, engineStatus, patchAssistant, finalise, finishPending, refreshStatus],
   )
 
   const regenerate = useCallback(() => {
@@ -525,6 +711,12 @@ export function ChatProvider({ children }) {
     regenerate()
   }, [regenerate])
 
+  const loadBrowserAI = useCallback(() => {
+    loadBrowserModel().catch(() => {
+      // The browser model store records the honest error state for the UI.
+    })
+  }, [])
+
   const value = useMemo(
     () => ({
       conversations: state.conversations,
@@ -538,6 +730,7 @@ export function ChatProvider({ children }) {
       seed,
       lastEngine,
       engineStatus,
+      browserModel,
       online,
       openPanel,
       closePanel,
@@ -551,6 +744,7 @@ export function ChatProvider({ children }) {
       regenerate,
       retry,
       refreshStatus,
+      loadBrowserAI,
       setSeed,
       buildContext: (location, weather, risks, alerts) => ({
         location: {
@@ -583,6 +777,7 @@ export function ChatProvider({ children }) {
       seed,
       lastEngine,
       engineStatus,
+      browserModel,
       online,
       openPanel,
       closePanel,
@@ -596,6 +791,7 @@ export function ChatProvider({ children }) {
       regenerate,
       retry,
       refreshStatus,
+      loadBrowserAI,
     ],
   )
 

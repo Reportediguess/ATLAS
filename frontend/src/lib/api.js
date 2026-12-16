@@ -6,7 +6,33 @@
  * to "DEMO" mode. Authentication in local demo mode is explicitly local-only.
  */
 
-const API_BASE = import.meta.env.VITE_API_URL || '/api'
+/**
+ * Resolve the API origin once at build time.
+ *
+ * `VITE_API_URL` is optional. The default is the same-origin `/api` prefix,
+ * which is correct when FastAPI serves the built SPA (the documented Render
+ * setup) and when the Vite dev proxy is used.
+ *
+ * A configured value may be a bare origin (`https://api.example.com`) or a
+ * full API prefix (`https://api.example.com/api`). Normalising here prevents a
+ * common deployment mistake where the trailing `/api` is omitted and every
+ * request lands on an HTML 404 page.
+ */
+function resolveApiBase(value) {
+  const raw = (value || '/api').trim()
+  if (!raw) return '/api'
+  const withoutTrailingSlash = raw.replace(/\/+$/, '')
+  if (/^https?:\/\//i.test(withoutTrailingSlash) && !/\/api$/i.test(withoutTrailingSlash)) {
+    return `${withoutTrailingSlash}/api`
+  }
+  return withoutTrailingSlash
+}
+
+const API_BASE = resolveApiBase(import.meta.env.VITE_API_URL)
+
+export function getApiBase() {
+  return API_BASE
+}
 
 export class ApiError extends Error {
   constructor(message, status = 0, details = null) {
@@ -137,10 +163,46 @@ async function streamChat(payload, { token, signal, onEvent } = {}) {
 
 export const api = {
   request,
-  health: () => request('/health', { timeout: 4000 }),
+  /**
+   * Backend connectivity is defined by the real contract: HTTP 200 with
+   * `status: "ok"`. The `service` field is checked when present but is not
+   * required, so a proxy that strips it cannot produce a false offline state.
+   * Do not require fields such as `healthy` that the backend does not return.
+   */
+  health: async () => {
+    const data = await request('/health', { timeout: 5000 })
+    const status = String(data?.status || '').toLowerCase()
+    if (status !== 'ok') {
+      throw new ApiError('The backend health endpoint did not report status "ok".', 0, data)
+    }
+    if (data?.service && String(data.service).toLowerCase() !== 'atlas-ai-backend') {
+      throw new ApiError(`Unexpected service at /api/health: ${data.service}`, 0, data)
+    }
+    return data
+  },
 
-  login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
-  register: (payload) => request('/auth/register', { method: 'POST', body: payload }),
+  login: async (email, password) => {
+    const data = await request('/auth/login', { method: 'POST', body: { email, password } })
+    if (!data?.user || !data?.token) {
+      throw new ApiError(
+        'The sign-in response did not include a session. /api may be served by the static site instead of the FastAPI backend.',
+        0,
+        data,
+      )
+    }
+    return data
+  },
+  register: async (payload) => {
+    const data = await request('/auth/register', { method: 'POST', body: payload })
+    if (!data?.user || !data?.token) {
+      throw new ApiError(
+        'The registration response did not include a session. /api may be served by the static site instead of the FastAPI backend.',
+        0,
+        data,
+      )
+    }
+    return data
+  },
   me: (token) => request('/auth/me', { token }),
 
   weather: (params) => {
@@ -183,5 +245,13 @@ export const api = {
   chat: (payload, token) => request('/ai/chat', { method: 'POST', body: payload, token, timeout: 45000 }),
   chatStream: streamChat,
   aiStatus: () => request('/ai/status', { timeout: 5000 }),
+  aiPrompt: () => request('/ai/prompt', { timeout: 5000 }),
+  aiRetrieve: (query, k = 4, token) =>
+    request('/ai/knowledge/retrieve', {
+      method: 'POST',
+      body: { query, k },
+      token,
+      timeout: 8000,
+    }),
   aiUsage: (token) => request('/ai/usage', { token }),
 }

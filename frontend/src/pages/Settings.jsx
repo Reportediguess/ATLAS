@@ -40,6 +40,7 @@ import { useSos } from '../context/SosContext'
 import { useData } from '../context/DataContext'
 import { useToast } from '../context/ToastContext'
 import { clearOfflineData, offlineDiagnostics } from '../lib/offlineDb'
+import { getApiBase } from '../lib/api'
 import { ROLE_LABELS } from '../data/demo'
 import { fmtDateTime, fmtNumber, formatCoords } from '../lib/utils'
 
@@ -78,7 +79,7 @@ export default function Settings() {
     lastLocationAt,
   } = useLocation()
   const { profile, refresh: refreshSos, queue } = useSos()
-  const { connection, dataMode, serverMode, error } = useData()
+  const { connection, weatherStatus, aiProvider, aiStatus, serverMode, error } = useData()
   const { push } = useToast()
   const navigate = useNavigate()
 
@@ -452,15 +453,43 @@ export default function Settings() {
             <PanelHeader title="Connection & data mode" eyebrow="What is actually connected" icon={connection === 'online' ? Wifi : WifiOff} dense />
             <div className="space-y-1.5 p-3 text-[9.5px]">
               {[
-                ['Backend', connection === 'online' ? 'Reachable' : connection === 'checking' ? 'Checking…' : 'Not reachable'],
-                ['Weather', dataMode === 'live' ? 'Live provider' : serverMode === 'local-demo' ? 'Local synthetic demo' : 'Demo / synthetic'],
-                ['Data provider', serverMode || 'local-demo'],
-                ['AI service', user?.localOnly ? 'Local rule-based fallback' : 'Backend AI abstraction (may fall back)'],
+                [
+                  'Backend',
+                  connection === 'online'
+                    ? 'Online (/api/health status ok)'
+                    : connection === 'reconnecting'
+                      ? 'Reconnecting'
+                      : connection === 'checking'
+                        ? 'Checking…'
+                        : 'Offline (/api/health unreachable)',
+                ],
+                [
+                  'Weather provider',
+                  weatherStatus === 'live'
+                    ? 'Live provider'
+                    : weatherStatus === 'demo'
+                      ? 'Synthetic demo'
+                      : weatherStatus === 'checking'
+                        ? 'Checking…'
+                        : 'Unavailable',
+                ],
+                [
+                  'AI provider',
+                  aiProvider === 'connected'
+                    ? `LLM connected${aiStatus?.model ? ` (${aiStatus.model})` : ''}`
+                    : aiProvider === 'offline'
+                      ? 'Offline knowledge (no model configured)'
+                      : aiProvider === 'checking'
+                        ? 'Checking…'
+                        : 'Model unavailable',
+                ],
+                ['Data provider', serverMode || 'unknown'],
+                ['API base', getApiBase()],
                 ['Emergency delivery', user?.localOnly ? 'Disabled' : 'Backend record only — no dispatch'],
               ].map(([label, value]) => (
                 <div key={label} className="flex items-center justify-between gap-2">
                   <span className="text-atlas-faint">{label}</span>
-                  <span className="text-right text-slate-200">{value}</span>
+                  <span className="max-w-[60%] break-all text-right text-slate-200">{value}</span>
                 </div>
               ))}
             </div>
@@ -469,7 +498,9 @@ export default function Settings() {
             )}
             <div className="border-t border-white/[0.055] px-3 py-2">
               <p className="text-[8.5px] leading-relaxed text-atlas-faint">
-                A reachable backend does not imply live weather. Data mode is taken from the provider response and labelled on every screen.
+                Backend status comes only from <span className="text-slate-300">/api/health</span> (HTTP 200 with{' '}
+                <span className="text-slate-300">status: ok</span>). Live weather and a generative model are separate
+                capabilities: either can be unavailable while the backend remains online.
               </p>
             </div>
           </Panel>

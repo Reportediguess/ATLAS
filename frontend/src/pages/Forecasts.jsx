@@ -50,7 +50,7 @@ const TAB_LIST = [
 ]
 
 export default function Forecasts() {
-  const { weather, dataMode, connection, loading } = useData()
+  const { weather, dataMode, connection, weatherStatus, loading } = useData()
   const { location } = useLocation()
   const { push } = useToast()
   const [tab, setTab] = useState('hourly')
@@ -159,7 +159,27 @@ export default function Forecasts() {
         tags={
           <>
             <DataTag kind={dataMode} />
-            <Badge tone={connection === 'offline' ? 'red' : isLive ? 'green' : 'amber'} dot>{connection === 'offline' ? 'Backend offline' : isLive ? 'Live provider' : 'Synthetic forecast'}</Badge>
+            <Badge
+              tone={connection === 'offline' ? 'red' : connection === 'reconnecting' ? 'amber' : connection === 'online' ? 'green' : 'muted'}
+              dot
+            >
+              {connection === 'online'
+                ? 'Backend online'
+                : connection === 'reconnecting'
+                  ? 'Backend reconnecting'
+                  : connection === 'checking'
+                    ? 'Checking backend'
+                    : 'Backend offline'}
+            </Badge>
+            <Badge tone={weatherStatus === 'live' ? 'green' : weatherStatus === 'demo' ? 'amber' : 'red'} dot>
+              {weatherStatus === 'live'
+                ? 'Live provider'
+                : weatherStatus === 'demo'
+                  ? 'Synthetic forecast'
+                  : weatherStatus === 'checking'
+                    ? 'Weather checking'
+                    : 'Weather unavailable'}
+            </Badge>
           </>
         }
         actions={

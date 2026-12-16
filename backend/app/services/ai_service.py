@@ -1517,6 +1517,31 @@ async def stream_chat(
         }
 
 
+def browser_system_prompt() -> str:
+    """System instructions for a model that runs in the visitor's browser.
+
+    The browser model has no backend tools or provider credentials. It receives
+    only the same public operating policies used by a backend-configured model,
+    plus the no-tool policy. Retrieved passages and dashboard context are added
+    per request by the browser after calling the retrieval-only endpoint.
+    """
+    return "\n\n".join(
+        [
+            SYSTEM_PROMPT,
+            APPLICATION_POLICY,
+            PRIVACY_POLICY,
+            NO_TOOL_POLICY,
+            STYLE_POLICY,
+            (
+                "Browser deployment rules:\n"
+                "- You are running locally inside the visitor's web browser using WebGPU.\n"
+                "- You have no live tools, database access, provider API or ability to contact anyone.\n"
+                "- Use only the dashboard context and retrieved reference material supplied in this conversation."
+            ),
+        ]
+    )
+
+
 def engine_status() -> dict[str, Any]:
     configured = provider_configured()
     parsed = urlparse(LLM_BASE_URL) if configured else None

@@ -267,7 +267,16 @@ conservative.
 | `ATLAS_FRONTEND_DIST` | `../frontend/dist` | Built SPA directory. |
 
 To point the frontend at a remote API, set `VITE_API_URL` at build/dev time
-(e.g. `VITE_API_URL=https://api.example.com/api`).
+(e.g. `VITE_API_URL=https://api.example.com/api`). A bare origin such as
+`https://api.example.com` is normalised to `https://api.example.com/api`.
+
+**Split deployment warning.** If the frontend is a separate static host (for
+example a Render Static Site) and `VITE_API_URL` is not set at **build** time,
+the browser requests `/api` from the static host. That returns the SPA or a 404,
+not the FastAPI backend. The UI now reports backend status from `/api/health`,
+so it will show `Backend offline` and `Weather unavailable` even though the real
+backend is healthy. Rebuild with the backend URL or serve the SPA from FastAPI
+(the single-service setup above).
 
 **Free local model (no API key).** The assistant can run a local
 OpenAI-compatible server. Install [Ollama](https://ollama.com), pull a model

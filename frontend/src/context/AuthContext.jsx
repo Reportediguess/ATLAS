@@ -98,13 +98,32 @@ export function AuthProvider({ children }) {
         setNotice(null)
         return { user: nextUser, localOnly: false }
       } catch (error) {
-        // Allow the seeded demo accounts to work when the backend is offline.
+        // A seeded demo account may still sign in locally when the backend is
+        // genuinely unreachable. Probe `/api/health` first: a failed login on a
+        // static host (HTML 404/500) or a CORS problem must not be reported as
+        // "backend offline" if the API is actually reachable.
         const demoEntry = Object.entries(DEMO_ACCOUNTS).find(([, a]) => a.email === normalized && a.password === password)
-        if (error instanceof ApiError && error.status === 0 && demoEntry) {
-          const localUser = localDemoUser(demoEntry[0])
-          persist(localUser, null, true)
-          setNotice('Backend offline — you are in a local-only demonstration session. No server actions will be recorded.')
-          return { user: localUser, localOnly: true }
+        if (demoEntry) {
+          let backendOnline = false
+          try {
+            const health = await api.health()
+            backendOnline = String(health?.status || '').toLowerCase() === 'ok'
+          } catch {
+            backendOnline = false
+          }
+          if (!backendOnline) {
+            const localUser = localDemoUser(demoEntry[0])
+            persist(localUser, null, true)
+            setNotice('Backend offline — you are in a local-only demonstration session. No server actions will be recorded.')
+            return { user: localUser, localOnly: true }
+          }
+          if (error instanceof ApiError && error.status === 0) {
+            throw new ApiError(
+              'The backend is online, but the sign-in request did not complete. Check the login endpoint or CORS configuration.',
+              0,
+              error.details,
+            )
+          }
         }
         throw error
       }
