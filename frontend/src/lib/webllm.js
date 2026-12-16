@@ -197,11 +197,20 @@ function isModelNotLoadedError(error) {
   return /ModelNotLoadedError/i.test(name) || /model not loaded|not loaded before/i.test(raw)
 }
 
+function isDisposedError(error) {
+  const raw = String(error?.message || error || '').toLowerCase()
+  const name = String(error?.name || '').toLowerCase()
+  return /disposed|already been disposed|object has already been disposed/.test(raw + ' ' + name)
+}
+
 function explainGenerationFailure(error) {
   const raw = String(error?.message || error || '').trim()
   const lower = raw.toLowerCase()
   if (isModelNotLoadedError(error)) {
     return 'The browser AI engine was not initialized (the model is not loaded). It was reset; press Retry to load it again, or continue with offline knowledge mode.'
+  }
+  if (isDisposedError(error)) {
+    return 'The browser AI engine was disposed before it could finish. It was reset; press Retry to load a fresh model session. ATLAS can use offline knowledge meanwhile.'
   }
   if (/out of memory|oom|device lost|device.*lost|destroyed/.test(lower)) {
     return 'The browser model stopped because WebGPU memory was exhausted or the GPU device was lost. The model was unloaded; retry to load it again.'
@@ -398,22 +407,24 @@ export async function generateBrowserReply({ messages, onDelta, signal }) {
     // not usable. Reset it so we never report READY with an uninitialized engine.
     fatal =
       isModelNotLoadedError(err) ||
-      /out of memory|oom|device lost|device.*lost|destroyed|no webgpu adapter|no available adapter|adapter.*not available/.test(lower)
+      isDisposedError(err) ||
+      /out of memory|oom|device lost|device.*lost|destroyed|disposed|no webgpu adapter|no available adapter|adapter.*not available/.test(lower)
     if (fatal) {
-      engine = null
-      loadPromise = null
-      try {
-        workerRef?.terminate()
-      } catch {
-        // Ignore worker termination errors.
-      }
-      workerRef = null
       const fatalStatus = /no webgpu adapter|no available adapter|adapter.*not available/.test(lower)
         ? 'unsupported'
         : 'unavailable'
-      setState({ status: fatalStatus, supported: fatalStatus === 'unsupported' ? false : state.supported, error: message, progress: 0, progressText: '' })
+      // Dispose/reset the broken engine so a retry creates a fresh session.
+      // Never reuse an engine that threw disposed/not-loaded/device-lost.
+      resetEngineState(fatalStatus, message)
     }
-    throw new BrowserModelError(message, fatal && isModelNotLoadedError(err) ? 'model-not-loaded' : 'generation-failed')
+    throw new BrowserModelError(
+      message,
+      fatal && isModelNotLoadedError(err)
+        ? 'model-not-loaded'
+        : fatal && isDisposedError(err)
+          ? 'engine-disposed'
+          : 'generation-failed',
+    )
   } finally {
     generating = false
     if (state.status === 'generating') {
