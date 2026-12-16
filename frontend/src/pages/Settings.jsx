@@ -43,6 +43,8 @@ import { clearOfflineData, offlineDiagnostics } from '../lib/offlineDb'
 import { getApiBase } from '../lib/api'
 import { ROLE_LABELS } from '../data/demo'
 import { fmtDateTime, fmtNumber, formatCoords } from '../lib/utils'
+import { resolveAssistantStatus } from '../lib/assistantStatus'
+import { useChat } from '../context/ChatContext'
 
 function Row({ icon: Icon, title, description, children, className }) {
   return (
@@ -79,7 +81,10 @@ export default function Settings() {
     lastLocationAt,
   } = useLocation()
   const { profile, refresh: refreshSos, queue } = useSos()
-  const { connection, weatherStatus, aiProvider, aiStatus, serverMode, error } = useData()
+  const { connection, weatherStatus, engineStatus, serverMode, error } = useData()
+  const { browserModel } = useChat()
+  const assistantStatus = resolveAssistantStatus({ connection, engineStatus, browserModel })
+  const aiLabel = assistantStatus.label + (assistantStatus.state === 'backend-model-ready' && engineStatus?.model ? ` (${engineStatus.model})` : assistantStatus.state === 'model-ready' ? ' (browser WebGPU)' : '')
   const { push } = useToast()
   const navigate = useNavigate()
 
@@ -475,13 +480,7 @@ export default function Settings() {
                 ],
                 [
                   'AI provider',
-                  aiProvider === 'connected'
-                    ? `LLM connected${aiStatus?.model ? ` (${aiStatus.model})` : ''}`
-                    : aiProvider === 'offline'
-                      ? 'Offline knowledge (no model configured)'
-                      : aiProvider === 'checking'
-                        ? 'Checking…'
-                        : 'Model unavailable',
+                  aiLabel,
                 ],
                 ['Data provider', serverMode || 'unknown'],
                 ['API base', getApiBase()],

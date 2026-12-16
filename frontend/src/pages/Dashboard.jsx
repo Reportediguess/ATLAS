@@ -78,9 +78,12 @@ function Loading() {
 }
 
 export default function Dashboard() {
-  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection, weatherStatus, aiProvider, error } = useData()
+  const { weather, risks, topRisk, alerts, loading, fetching, refresh, dataMode, connection, weatherStatus, engineStatus, error } = useData()
   const { location, setLocation } = useLocation()
-  const { openPanel } = useChat()
+  const { openPanel, browserModel } = useChat()
+  const assistantStatus = resolveAssistantStatus({ connection, engineStatus, browserModel })
+  const aiLabel = assistantStatus.label
+  const aiTone = assistantStatus.tone
   const { user } = useAuth()
   const { settings } = useSettings()
   const navigate = useNavigate()
