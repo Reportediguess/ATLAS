@@ -544,5 +544,131 @@ class AssistantKnowledgeTests(unittest.TestCase):
         self.assertEqual(ai_service.safe_calculate("240 का 12.5% कितना है?"), "30")
 
 
+class AssistantOfflineIntentTests(unittest.TestCase):
+    """Regression tests for grounded, intent-aware offline answers."""
+
+    def setUp(self):
+        self.context = {
+            "location": {"name": "Jaipur", "state": "Rajasthan"},
+            "weather": {
+                "dataMode": "demo",
+                "current": {
+                    "tempC": 36,
+                    "condition": "Haze",
+                    "humidityPct": 24,
+                    "windKph": 14,
+                    "rainfallMm": 0,
+                },
+            },
+            "risks": [
+                {
+                    "hazard": "heatwave",
+                    "hazardLabel": "Heatwave",
+                    "index": 68,
+                    "level": "High",
+                    "coveragePct": 100,
+                    "drivers": [
+                        {"label": "Max temperature", "display": "39 °C", "score": 74, "available": True}
+                    ],
+                    "missingInputs": [],
+                },
+                {
+                    "hazard": "flood",
+                    "hazardLabel": "Flood",
+                    "index": 21,
+                    "level": "Low",
+                    "coveragePct": 80,
+                    "drivers": [],
+                    "missingInputs": ["river gauge"],
+                },
+            ],
+            "alerts": [
+                {"title": "Sample heat bulletin", "severity": "moderate", "region": "Jaipur"}
+            ],
+            "dataMode": "demo",
+        }
+
+    def _answer(self, question: str) -> dict:
+        return ai_service._offline_knowledge(question, "en", self.context)
+
+    def _topic(self, question: str) -> str:
+        return ai_service._rule_reply(question, "en", self.context)["topic"]
+
+    def test_platform_documentation_is_retrieved_in_logical_order(self):
+        passages = ai_service._atlas_documentation_passages()
+        self.assertEqual([p["heading"] for p in passages], list(ai_service._ATLAS_DOC_SECTION_ORDER))
+        self.assertTrue(all(p["title"] == ai_service._ATLAS_DOC_TITLE for p in passages))
+        self.assertTrue(all(p["source"] for p in passages))
+
+    def test_explain_how_atlas_works(self):
+        body = self._answer("Explain how ATLAS works.")
+        reply = body["reply"]
+        self.assertIn("What ATLAS is and how it works", reply)
+        self.assertIn("The problem it addresses", reply)
+        self.assertIn("Major features", reply)
+        self.assertIn("Technical architecture", reply)
+        self.assertIn("Current dashboard snapshot", reply)
+        self.assertIn("Jaipur", reply)
+        self.assertNotIn("From bundled guidance", reply)
+        self.assertEqual(self._topic("Explain how ATLAS works."), "atlas")
+        self.assertTrue(all(s["title"] == ai_service._ATLAS_DOC_TITLE for s in body["sources"]))
+
+    def test_what_problem_atlas_solves(self):
+        reply = self._answer("What problem does ATLAS solve?")["reply"]
+        self.assertIn("The problem it addresses", reply)
+        self.assertIn("scattered", reply)
+        self.assertIn("one place", reply)
+
+    def test_explain_all_major_features(self):
+        reply = self._answer("Explain all the major features.")["reply"]
+        self.assertIn("Major features / modules (implemented)", reply)
+        for feature in ("Weather dashboard", "Hazard risk index", "Interactive map", "Alerts", "Historical events", "SOS", "Volunteer", "Assistant"):
+            self.assertIn(feature, reply)
+
+    def test_how_disaster_risk_is_calculated(self):
+        body = self._answer("How is disaster risk calculated?")
+        reply = body["reply"]
+        self.assertIn("How ATLAS calculates disaster risk", reply)
+        self.assertIn("rule-based", reply)
+        self.assertIn("0–100", reply)
+        self.assertIn("coverage", reply)
+        self.assertIn("Earthquakes are excluded", reply)
+        self.assertIn("Heatwave: index 68/100", reply)
+        self.assertIn("synthetic demonstration data", reply)
+        self.assertEqual(self._topic("How is disaster risk calculated?"), "risk")
+
+    def test_current_hazard_risk_near_jaipur(self):
+        body = self._answer("What is the current hazard risk near Jaipur?")
+        reply = body["reply"]
+        self.assertIn("Jaipur", reply)
+        self.assertIn("Heatwave: index 68/100", reply)
+        self.assertIn("Flood: index 21/100", reply)
+        self.assertIn("not probabilities", reply)
+        self.assertEqual(self._topic("How is disaster risk calculated?"), "risk")
+        self.assertNotIn("From bundled guidance", reply)
+
+    def test_sos_feature_answer(self):
+        body = self._answer("What does the SOS feature do?")
+        reply = body["reply"]
+        self.assertIn("IndexedDB", reply)
+        self.assertIn("PENDING", reply)
+        self.assertIn("SENT", reply)
+        self.assertIn("112", reply)
+        self.assertEqual(self._topic("What does the SOS feature do?"), "sos")
+        # Dashboard statistics must not leak into an unrelated feature question.
+        self.assertNotIn("index 68/100", reply)
+        self.assertNotIn("36 °C", reply)
+
+    def test_unknown_question_admits_offline_limitation(self):
+        reply = self._answer("Who won the 2022 football world cup?")["reply"]
+        self.assertIn("offline knowledge mode", reply.lower())
+        self.assertIn("cannot generate a general answer", reply)
+
+    def test_missing_dashboard_value_is_not_invented(self):
+        context = {"location": {"name": "Jaipur"}, "weather": {"current": {}}, "risks": [], "alerts": [], "dataMode": "demo"}
+        reply = ai_service._offline_knowledge("What is the weather right now?", "en", context)["reply"]
+        self.assertIn("Weather data is not available", reply)
+
+
 if __name__ == "__main__":
     unittest.main()

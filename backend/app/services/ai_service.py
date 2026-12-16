@@ -412,7 +412,240 @@ def safe_calculate(message: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def _data_mode_note(data_mode: str, hi: bool) -> str:
+    if data_mode == "live":
+        return (
+            "डेटा स्थिति: मौसम मान Open-Meteo मॉडल आउटपुट से हैं (स्टेशन अवलोकन नहीं) और यह आधिकारिक चेतावनी नहीं है।"
+            if hi
+            else "Data status: weather values come from Open-Meteo model output (model-based, not station observations). This is not an official warning."
+        )
+    return (
+        "डेटा स्थिति: इस सत्र के मौसम मान सिंथेटिक डेमो डेटा हैं — वास्तविक अवलोकन/पूर्वानुमान नहीं।"
+        if hi
+        else "Data status: weather values in this session are synthetic demonstration data (not live observations or an official forecast)."
+    )
+
+
+def _dashboard_snapshot(context: dict[str, Any], language: str) -> str:
+    hi = language == "hi"
+    weather = context.get("weather") or {}
+    current = weather.get("current") or {}
+    risks = _top_risks(context)
+    alerts = context.get("alerts") or []
+    data_mode = context.get("dataMode") or weather.get("dataMode") or "demo"
+    location = context.get("location") or {}
+    place = location.get("name") or ("चयनित स्थान" if hi else "the selected location")
+    lines = []
+    lines.append(f"{'स्थान' if hi else 'Selected location'}: {place}" + (f", {location.get('state')}" if location.get('state') else ""))
+    if current:
+        temp = current.get('tempC'); cond = current.get('condition'); hum = current.get('humidityPct')
+        wind = current.get('windKph'); rain = current.get('rainfallMm')
+        bits = []
+        if temp is not None: bits.append(f"{'तापमान' if hi else 'temperature'} {_fmt_hi(temp,'°C') if hi else _fmt(temp,'°C')}")
+        if cond: bits.append(f"{'स्थिति' if hi else 'condition'} {cond}")
+        if hum is not None: bits.append(f"{'आर्द्रता' if hi else 'humidity'} {_fmt_hi(hum,'%') if hi else _fmt(hum,'%')}")
+        if wind is not None: bits.append(f"{'हवा' if hi else 'wind'} {_fmt_hi(wind,'km/h') if hi else _fmt(wind,'km/h')}")
+        if rain is not None: bits.append(f"{'वर्षा' if hi else 'rainfall'} {_fmt_hi(rain,'mm') if hi else _fmt(rain,'mm')}")
+        if bits: lines.append(("मौसम (वर्तमान डैशबोर्ड): " if hi else "Current weather (dashboard): ") + ", ".join(bits))
+    else:
+        lines.append("मौसम डेटा उपलब्ध नहीं है।" if hi else "Weather data is not available in the current dashboard context.")
+    if risks:
+        lines.append(("खतरा सूचकांक (0-100, प्रायिकता नहीं): " if hi else "Hazard indices (0-100 composite, NOT probabilities): ") + "; ".join(_risk_line(r, language) for r in risks[:4]))
+    else:
+        lines.append("खतरा सूचकांक उपलब्ध नहीं है।" if hi else "Hazard indices are not available in the current dashboard context.")
+    if alerts:
+        lines.append((f"अलर्ट/बुलेटिन ({len(alerts)}): " if hi else f"Alerts/bulletins ({len(alerts)} loaded): ") + "; ".join(f"{a.get('title','Alert')} ({a.get('severity','')}, {a.get('region','')})" for a in alerts[:3]))
+    else:
+        lines.append("इस सत्र में कोई बुलेटिन लोड नहीं है।" if hi else "No bulletins are loaded in this session.")
+    lines.append(_data_mode_note(data_mode, hi))
+    return "\n".join(f"- {l}" for l in lines)
+
+
+def _atlas_overview_answer(message: str, language: str, context: dict[str, Any]) -> dict[str, Any] | None:
+    text = (message or "").lower()
+    hi = language == "hi"
+    def has(*words: str) -> bool:
+        return any(w in text for w in words)
+
+    asks_atlas = has("atlas", "एटलस")
+    asks_how = has("how does", "how do", "how atlas", "how it works", "work", "काम करता", "कैसे काम")
+    asks_what = has("what is atlas", "what is this", "about atlas", "explain atlas", "tell me about atlas", "what does atlas", "atlas kya", "क्या है atlas", "atlas क्या")
+    asks_problem = has("problem", "solve", "purpose", "why atlas", "why built", "समस्या", "उद्देश्य", "क्यों")
+    asks_features = has("feature", "module", "capabilities", "what can", "all the major", "major features", "all features", "main features", "key features", "सुविधा", "मॉड्यूल", "फीचर")
+    asks_features_general = has("all the major", "major features", "all features", "main features", "key features", "features of atlas", "modules of atlas", "capabilities of atlas", "what can atlas", "atlas features", "atlas modules")
+    asks_arch = has("architecture", "technical", "tech stack", "backend", "frontend", "how built", "आर्किटेक्चर", "तकनीकी")
+    asks_dashboard = has("dashboard", "what is happening", "current status", "summary", "overview of dashboard", "डैशबोर्ड", "क्या हो रहा")
+    asks_risk_how = has("how is risk", "how risk", "risk calculated", "risk score calculated", "calculate risk", "risk formula", "जोखिम कैसे", "जोखिम की गणना")
+    asks_map = has("map", "pinned", "pin location", "location pin", "मानचित्र", "पिन")
+    asks_compare = has("compare", "comparison", "historical", "इतिहास", "तुलना")
+    asks_platform = asks_atlas or has("this platform", "this system", "this app", "this project", "the platform", "the system", "the app")
+    asks_weather = has("weather intelligence", "weather data", "weather source", "live weather", "current weather", "मौसम डेटा", "मौसम स्रोत")
+
+    if asks_weather and not asks_dashboard:
+        data_mode = context.get("dataMode") or (context.get("weather") or {}).get("dataMode") or "demo"
+        reply = (
+            "## Weather intelligence in ATLAS\n"
+            "ATLAS shows current conditions for the selected location and labels their source clearly. "
+            + (
+                "When the live provider is enabled, values come from Open-Meteo model output, not station observations."
+                if data_mode == "live"
+                else "In this session the values are synthetic demonstration data, not live observations or an official forecast."
+            )
+            + "\n\n### Current dashboard weather context\n"
+            + _dashboard_snapshot(context, language)
+        )
+        reply += "\n\n_Source: ATLAS platform documentation (Weather) + current dashboard context. Not an official warning._"
+        return {"topic":"dashboard","reply":reply,"suggestions":["What is the current hazard risk?" if not hi else "वर्तमान खतरा जोखिम क्या है?","What is happening on the dashboard?" if not hi else "डैशबोर्ड में क्या हो रहा है?"]}
+
+    if asks_dashboard and (has("happening", "status", "summary", "overview", "show", "current", "क्या", "स्थिति", "सारांश") or not asks_atlas):
+        reply = ("## डैशबोर्ड की वर्तमान स्थिति (चयनित स्थान)\n" if hi else "## What is happening on the dashboard (selected location)\n")
+        reply += _dashboard_snapshot(context, language)
+        reply += ("\n\n_नोट: यह ATLAS डेमो डैशबोर्ड का लाइव संदर्भ है; मान आधिकारिक चेतावनी नहीं हैं।_" if hi else "\n\n_Note: This is grounded in the current ATLAS dashboard context for the selected location; values are not official warnings._")
+        return {"topic":"dashboard","reply":reply,"suggestions":["Why is the risk elevated?" if not hi else "जोखिम क्यों बढ़ा है?","What precautions should people take?" if not hi else "क्या सावधानियां रखें?","Show active alerts" if not hi else "सक्रिय अलर्ट दिखाएं"]}
+
+    if asks_risk_how or (asks_atlas and has("risk") and has("calculat", "compute", "work", "formula")):
+        risks = _top_risks(context)
+        place = (context.get("location") or {}).get("name") or ("चयनित स्थान" if hi else "the selected location")
+        if hi:
+            reply = ("## ATLAS में आपदा जोखिम कैसे निकाला जाता है\n"
+                "ATLAS एक **पारदर्शी नियम-आधारित 0–100 समग्र सूचकांक** (composite index) दिखाता है — यह **प्रायिकता (probability) या आधिकारिक चेतावनी नहीं** है।\n\n"
+                "### तरीका (सरल शब्दों में)\n"
+                "- हर खतरे (बाढ़, चक्रवात, आंधी/तूफान, लू, भूस्खलन, जंगल की आग) के लिए कुछ इनपुट कारक लिए जाते हैं (जैसे बारिश, हवा, तापमान, नमी आदि)।\n"
+                "- हर उपलब्ध कारक को 0–100 स्कोर और एक निश्चित **वजन (weight)** दिया जाता है।\n"
+                "- उपलब्ध इनपुट का भारित औसत निकालकर 0–100 सूचकांक बनता है; **गायब इनपुट भरे नहीं जाते** — उनसे **coverage (%) घटता** है और दिखाया जाता है।\n"
+                "- **भूकंप** मौसम से नहीं निकाला जा सकता, इसलिए मौसम-आधारित सूचकांक में शामिल नहीं है।\n\n"
+                f"### {place} के लिए वर्तमान डैशबोर्ड मान\n"
+                + ("\n".join(f"- {_risk_line(r,'hi')}" for r in risks[:4]) if risks else "- जोखिम सूचकांक इस संदर्भ में उपलब्ध नहीं है।")
+                + "\n\n" + _data_mode_note(context.get('dataMode') or (context.get('weather') or {}).get('dataMode') or 'demo', True)
+                + "\n\n_स्रोत: ATLAS प्लेटफ़ॉर्म दस्तावेज़ (नियम-आधारित सूचकांक)._ ")
+        else:
+            reply = ("## How ATLAS calculates disaster risk\n"
+                "ATLAS shows a **transparent, rule-based 0–100 composite index** for hazards — it is **NOT a probability, forecast confidence, or an official warning**.\n\n"
+                "### How it works (plain English)\n"
+                "- For each hazard (flood, cyclone, thunderstorm, heatwave, landslide, wildfire) ATLAS uses available input factors (e.g., rainfall, wind/gusts, temperature, humidity, soil moisture) from the current weather/dashboard context.\n"
+                "- Each available factor is scored on a fixed ramp (0–100) and given a fixed **weight**.\n"
+                "- Scores are combined as a weighted average and **renormalised over available inputs only** to produce the 0–100 index.\n"
+                "- **Missing inputs are not guessed or filled in** — they reduce **coverage (%)**, which is shown explicitly so you know how much data the index is based on.\n"
+                "- **Earthquakes are excluded** from the weather-driven index because they cannot be predicted from weather.\n\n"
+                f"### Current dashboard values for {place}\n"
+                + ("\n".join(f"- {_risk_line(r,'en')}" for r in risks[:5]) if risks else "- Hazard indices are not available in the current dashboard context."))
+            if risks:
+                top = risks[0]
+                drivers = [d for d in (top.get('drivers') or top.get('topFactors') or []) if isinstance(d, dict) and d.get('available')]
+                if drivers:
+                    reply += "\n\n### Why the top index looks this way (available contributors)\n" + "\n".join(
+                        f"- {d.get('label')}: {d.get('display')} (factor score {d.get('score')}/100)" for d in drivers[:4]
+                    )
+                missing = top.get('missingInputs') or []
+                if missing:
+                    reply += "\n- Missing inputs (reduce coverage): " + ", ".join(str(m) for m in missing[:6])
+            reply += "\n\n" + _data_mode_note(context.get('dataMode') or (context.get('weather') or {}).get('dataMode') or 'demo', False)
+            reply += "\n\n_Source: ATLAS platform documentation (rule-based hazard index). Not an official warning._"
+        return {"topic":"risk","reply":reply,"suggestions":["Which inputs are missing?" if not hi else "कौन से इनपुट गायब हैं?","What is happening in the dashboard?" if not hi else "डैशबोर्ड में क्या हो रहा है?","What precautions should people take?" if not hi else "क्या सावधानियां रखें?"]}
+
+    if asks_map:
+        loc = context.get('location') or {}
+        place = loc.get('name') or ("चयनित स्थान" if hi else "the selected location")
+        if hi:
+            reply = ("## मानचित्र और पिन किए गए स्थान\n"
+                     f"- वर्तमान चयनित/पिन किया गया स्थान (डैशबोर्ड संदर्भ): **{place}**" + (f", {loc.get('state')}" if loc.get('state') else "") + "\n"
+                     "- ATLAS मानचित्र चयनित स्थान और जोखिम/अलर्ट संदर्भ दिखाता है; सटीक निजी स्थान SOS सहमति के बिना साझा नहीं किया जाता।\n"
+                     "- मैं केवल वही स्थान बता सकता हूँ जो वर्तमान डैशबोर्ड संदर्भ में दिया गया है; अन्य पिन की सूची इस संदर्भ में उपलब्ध नहीं है।")
+        else:
+            reply = ("## Map and pinned locations\n"
+                     f"- Currently selected/pinned location (from dashboard context): **{place}**" + (f", {loc.get('state')}" if loc.get('state') else "") + "\n"
+                     "- The ATLAS map shows the selected location and its risk/alert context. Precise private location is not shared without SOS consent.\n"
+                     "- I can only confirm the location present in the current dashboard context; a full list of other pinned locations is not available in this chat context.")
+        reply += "\n\n" + _data_mode_note(context.get('dataMode') or (context.get('weather') or {}).get('dataMode') or 'demo', hi)
+        return {"topic":"map","reply":reply,"suggestions":["What is the current hazard risk?" if not hi else "वर्तमान खतरा जोखिम क्या है?","What is happening in the dashboard?" if not hi else "डैशबोर्ड में क्या हो रहा है?"]}
+
+    specific_module = has('sos','offline sync','volunteer request','active alert','current alert','pinned location','pin location') or asks_risk_how or asks_map or (asks_dashboard and has('happening','status','summary','overview','show','current')) or (asks_compare and has('current','dashboard','today','now','histor'))
+    if asks_atlas or asks_problem or asks_arch or asks_features_general or ((asks_what or asks_how) and asks_platform) or (asks_features and not specific_module):
+        if hi:
+            reply = "## ATLAS क्या है और यह कैसे काम करता है\n"
+            reply += ("**ATLAS (Weather Intelligence & Disaster Management Platform)** एक डेमो आपदा-प्रबंधन प्लेटफ़ॉर्म है जो मौसम, जोखिम सूचकांक, अलर्ट, ऐतिहासिक घटनाओं और SOS/स्वयंसेवक समन्वय को एक डैशबोर्ड में दिखाता है। यह **आधिकारिक चेतावनी सेवा नहीं** है।\n\n")
+            reply += ("### यह किस समस्या को हल करता है\n- आपदा-संबंधी जानकारी अक्सर बिखरी होती है। ATLAS इसे एक जगह दिखाकर स्थिति समझने और तैयारी में मदद करता है (डेमो संदर्भ में)।\n\n")
+            reply += ("### मुख्य विशेषताएँ (मॉड्यूल)\n"
+                      "- **मौसम डैशबोर्ड:** चयनित स्थान का तापमान/हवा/वर्षा आदि; डेटा स्रोत/समय और डेमो/लाइव मोड स्पष्ट।\n"
+                      "- **खतरा जोखिम सूचकांक:** बाढ़, चक्रवात, आंधी-तूफान, लू, भूस्खलन, जंगल की आग के लिए नियम-आधारित 0–100 सूचकांक (प्रायिकता नहीं); गायब इनपुट से coverage घटती है। भूकंप शामिल नहीं।\n"
+                      "- **इंटरैक्टिव मानचित्र:** चयनित स्थान और जोखिम/अलर्ट संदर्भ।\n"
+                      "- **अलर्ट/बुलेटिन:** डेमो बुलेटिन (कोई आधिकारिक फ़ीड डिफ़ॉल्ट रूप से नहीं)।\n"
+                      "- **ऐतिहासिक घटनाएँ:** क्यूरेटेड रिकॉर्ड (स्रोत सहित)।\n"
+                      "- **SOS:** अनुरोध पहले ब्राउज़र IndexedDB में सेव; ऑफ़लाइन में PENDING/OFFLINE, बैकएंड पुष्टि पर SENT। आपात सेवाओं को संदेश नहीं भेजता — खतरे में 112 कॉल करें।\n"
+                      "- **स्वयंसेवक समन्वय (डेमो):** इन-ऐप मिलान/स्थिति; कोई बाहरी SMS/ईमेल/पुश नहीं।\n"
+                      "- **सहायक चैट:** मॉडल होने पर जनरेटिव; अन्यथा ऑफ़लाइन ज्ञान+डैशबोर्ड संदर्भ (यह उत्तर ऑफ़लाइन मोड का है)।\n\n")
+            if asks_arch or asks_how:
+                reply += ("### तकनीकी रूप (संक्षेप)\n- फ्रंटएंड: React/Vite। बैकएंड: FastAPI APIs। मौसम: Open-Meteo (लाइव) या सिंथेटिक डेमो। जोखिम: पारदर्शी नियम इंजन। सहायक: बैकएंड मॉडल/ब्राउज़र WebGPU/ऑफ़लाइन ज्ञान।\n\n")
+            reply += "### वर्तमान डैशबोर्ड स्नैपशॉट\n" + _dashboard_snapshot(context, language)
+        else:
+            reply = "## What ATLAS is and how it works\n"
+            reply += ("**ATLAS (Weather Intelligence & Disaster Management Platform)** is a demonstration disaster-management platform that brings weather, hazard indices, alerts, historical records, and SOS/volunteer coordination into one dashboard. **It is not an official warning service.**\n\n")
+            reply += ("### The problem it addresses\n- Disaster-relevant information is often scattered (weather, risk, alerts, history, help requests). ATLAS puts it in one place so people can understand the situation and prepare. Data shown as demo is clearly labelled.\n\n")
+            reply += ("### Major features / modules (implemented)\n"
+                      "- **Weather dashboard:** current conditions for the selected location (temperature, wind, rain, humidity, etc.) with data mode/source/time labels (live Open-Meteo when available, otherwise synthetic demo).\n"
+                      "- **Hazard risk index:** transparent rule-based 0–100 composite indices for flood, cyclone, thunderstorm, heatwave, landslide, wildfire (NOT probabilities). Missing inputs reduce coverage and are shown. Earthquakes are excluded (not predictable from weather).\n"
+                      "- **Interactive map:** selected location and risk/alert context.\n"
+                      "- **Alerts/bulletins:** sample demonstration bulletins unless an official feed is connected (none by default).\n"
+                      "- **Historical events:** curated sample records with source attribution; replay weather is reconstructed, not observed.\n"
+                      "- **SOS:** saves the request to browser IndexedDB first with original timestamp; offline = PENDING/OFFLINE, retries; marked SENT only after backend confirmation. Does NOT contact emergency services/SMS/email/calls — in danger call 112.\n"
+                      "- **Volunteer coordination (demo):** in-app matching/status; no external SMS/email/push notifications.\n"
+                      "- **Assistant chat:** uses a configured generative model when available; otherwise offline knowledge + dashboard context (this answer is in offline knowledge mode).\n\n")
+            if asks_arch or asks_how:
+                reply += ("### Technical architecture (high level)\n"
+                          "- **Frontend:** React + Vite dashboard (map/charts/UI).\n"
+                          "- **Backend:** FastAPI APIs for weather, risk, alerts, history, SOS, assistant/retrieval.\n"
+                          "- **Data:** live weather via Open-Meteo when enabled; otherwise labelled synthetic demo data. Risk is computed by a transparent rule engine.\n"
+                          "- **Assistant:** backend provider (e.g., local Ollama) when configured; browser WebGPU model when supported; otherwise offline knowledge retrieval over bundled docs + dashboard context.\n\n")
+            reply += "### Current dashboard snapshot (real context)\n" + _dashboard_snapshot(context, language)
+        reply += ("\n\n_Sources: ATLAS platform documentation (bundled) + current dashboard context. This is a demo system, not an official warning._" if not hi else "\n\n_स्रोत: ATLAS प्लेटफ़ॉर्म दस्तावेज़ + वर्तमान डैशबोर्ड संदर्भ। यह डेमो सिस्टम है, आधिकारिक चेतावनी नहीं।_")
+        sugg = ["How is disaster risk calculated?" if not hi else "जोखिम की गणना कैसे होती है?", "What is the current hazard risk?" if not hi else "वर्तमान खतरा जोखिम क्या है?", "What does the SOS feature do?" if not hi else "SOS फीचर क्या करता है?"]
+        return {"topic":"atlas","reply":reply,"suggestions":sugg}
+
+    if has("active alert", "current alert", "alerts active", "any alert", "सक्रिय अलर्ट", "कोई अलर्ट"):
+        alerts = context.get('alerts') or []
+        place = (context.get('location') or {}).get('name') or ('the selected location' if not hi else 'चयनित स्थान')
+        if hi:
+            reply = f"## {place} के लिए अलर्ट/सूचनाएँ\n"
+            if alerts:
+                reply += f"इस सत्र में {len(alerts)} बुलेटिन लोड हैं (डेमो नमूने, जब तक आधिकारिक फ़ीड न हो):\n" + "\n".join(f"- {a.get('title')} — {a.get('region','')} ({a.get('severity','')})" for a in alerts[:5])
+            else:
+                reply += "इस सत्र में कोई बुलेटिन/अलर्ट लोड नहीं है।"
+            reply += "\n\n" + _data_mode_note(context.get('dataMode') or (context.get('weather') or {}).get('dataMode') or 'demo', True)
+            reply += "\n_नोट: ये आधिकारिक IMD/NDMA चेतावनी नहीं हैं जब तक स्पष्ट न हो।_"
+        else:
+            reply = f"## Alerts / notifications for {place}\n"
+            if alerts:
+                reply += f"{len(alerts)} bulletin(s) are loaded in this session (sample/demo unless explicitly marked official):\n" + "\n".join(f"- {a.get('title')} — {a.get('region','')} (severity: {a.get('severity','')})" for a in alerts[:5])
+            else:
+                reply += "No bulletins/alerts are loaded in this session."
+            reply += "\n\n" + _data_mode_note(context.get('dataMode') or (context.get('weather') or {}).get('dataMode') or 'demo', False)
+            reply += "\n_Note: sample bulletins are not official IMD/NDMA warnings._"
+        return {"topic":"alerts","reply":reply,"suggestions":["What is the current hazard risk?" if not hi else "वर्तमान खतरा जोखिम क्या है?","What precautions should people take?" if not hi else "क्या सावधानियां रखें?"]}
+
+    if asks_compare and has("current", "dashboard", "today", "now", "histor", "वर्तमान", "आज"):
+        place = (context.get('location') or {}).get('name') or ('the selected location' if not hi else 'चयनित स्थान')
+        risks = _top_risks(context)
+        top = risks[0] if risks else None
+        if hi:
+            reply = f"## वर्तमान डैशबोर्ड बनाम ऐतिहासिक संदर्भ ({place})\n### वर्तमान (डैशबोर्ड)\n" + _dashboard_snapshot(context, language) + "\n\n"
+            reply += ("### ऐतिहासिक संदर्भ\n- ऐतिहासिक घटनाएँ मॉड्यूल में क्यूरेटेड रिकॉर्ड हैं (स्रोत/तारीख/प्रभाव); आंकड़े एजेंसियों में भिन्न हो सकते हैं।\n- ऊपर के मान वर्तमान डैशबोर्ड संदर्भ (डेमो/लाइव मॉडल-आधारित) हैं; ऐतिहासिक रिकॉर्ड दर्ज अतीत की घटनाएँ हैं।\n")
+            if top: reply += f"- अभी सबसे ऊँचा सूचकांक: {_risk_line(top,'hi')} (प्रायिकता नहीं)।"
+        else:
+            reply = f"## Current dashboard vs historical context ({place})\n### Current (dashboard context)\n" + _dashboard_snapshot(context, language) + "\n\n"
+            reply += ("### Historical context\n- The Historical Events module contains curated records with dates, reported impacts and source attribution; figures can differ between agencies and may be revised.\n- The values above are the current dashboard context (may be synthetic demo or live model-based). Historical records are documented past events; replay weather is reconstructed, not observed.\n")
+            if top: reply += f"- Current highest index: {_risk_line(top,'en')} (composite index, not a probability)."
+            reply += "\n- For a specific historical event comparison, open the Historical Events module; I can only use the dashboard context and bundled historical knowledge available here."
+        return {"topic":"history","reply":reply,"suggestions":["Which historical events are relevant?" if not hi else "कौन सी ऐतिहासिक घटनाएँ प्रासंगिक हैं?","What precautions should people take?" if not hi else "क्या सावधानियां रखें?"]}
+
+    return None
+
+
 def _rule_reply(message: str, language: str, context: dict[str, Any]) -> dict[str, Any]:
+    # Try structured ATLAS/dashboard intents first (prevents random snippet answers).
+    structured = _atlas_overview_answer(message, language, context)
+    if structured:
+        return structured
+
     text = (message or "").lower()
     hi = language == "hi"
     weather = context.get("weather") or {}
@@ -661,6 +894,35 @@ def _guidance_excerpt(passages: list[dict[str, Any]], language: str) -> str:
     return f"From bundled guidance — {passage['title']} / {passage['heading']}\n{body}\nSource: {passage['source']}"
 
 
+_ATLAS_DOC_TITLE = "How the ATLAS platform works"
+_ATLAS_DOC_SECTION_ORDER = (
+    "Weather",
+    "Hazard risk index",
+    "Historical events",
+    "Alerts",
+    "SOS",
+    "Volunteer matching and privacy",
+    "Assistant",
+)
+
+
+def _atlas_documentation_passages() -> list[dict[str, Any]]:
+    """Retrieve the bundled platform documentation in a fixed, logical order.
+
+    Broad ATLAS questions must use the real project documentation rather than
+    whichever lexical chunks happen to score highest for the user's wording.
+    """
+    candidates = retrieve(
+        "How the ATLAS platform works weather hazard risk historical alerts SOS volunteer assistant",
+        k=20,
+        kinds={"knowledge"},
+    )
+    docs = [item for item in candidates if item.get("title") == _ATLAS_DOC_TITLE]
+    rank = {heading: index for index, heading in enumerate(_ATLAS_DOC_SECTION_ORDER)}
+    docs.sort(key=lambda item: rank.get(item.get("heading", ""), len(rank)))
+    return docs
+
+
 def _offline_knowledge(
     message: str,
     language: str,
@@ -694,11 +956,21 @@ def _offline_knowledge(
         }
 
     rule = _rule_reply(message, language, context)
-    passages = passages if passages is not None else retrieve(message, k=4, kinds={"knowledge"})
-    parts = [rule["reply"]]
     topic = rule.get("topic")
 
-    if passages:
+    # Structured ATLAS/dashboard answers are composed from the platform docs
+    # and live dashboard context in a deliberate order. Never append unrelated
+    # top-scoring snippets or expose them as sources for these answers.
+    structured_topic = topic in {"atlas", "dashboard", "risk", "map", "alerts", "history", "compare"}
+    if structured_topic:
+        # Ordered platform-doc passages provide attribution only; the composed
+        # answer above supplies the actual wording, so no snippets are repeated.
+        passages = _atlas_documentation_passages()
+    else:
+        passages = passages if passages is not None else retrieve(message, k=4, kinds={"knowledge"})
+    parts = [rule["reply"]]
+
+    if passages and not structured_topic:
         excerpt = _guidance_excerpt(passages, language)
         # Avoid repeating guidance that the rule reply already covered in detail.
         if excerpt and excerpt.splitlines()[0] not in rule["reply"]:
